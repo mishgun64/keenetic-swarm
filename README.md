@@ -76,6 +76,11 @@ docker run --rm -p 127.0.0.1:30143:8080 \
 `keenetic/config` из репозитория `mishgun64/pve`: роль клонирует этот репозиторий
 на LXC, собирает образ локально и монтирует `/data` как volume.
 
+CI — Woodpecker (`.woodpecker/keenetic_config.yml`): push в `main` с изменениями
+приложения автоматически запускает деплой через роль `keenetic/config`. Ручной
+запуск: `PIPELINE=keenetic/config`, `ROLE=keenetic/config`, `TARGET=keenetic_lxc`
+(в репозитории `mishgun64/keenetic-swarm`).
+
 ## Требования к роутеру
 
 - Установлен компонент **WireGuard VPN** в KeeneticOS.

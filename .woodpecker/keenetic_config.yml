@@ -1,0 +1,74 @@
+when:
+  # Изменения приложения в этом репозитории деплоятся автоматически.
+  - event: push
+    branch: main
+    path:
+      include:
+        - app.py
+        - app.js
+        - index.html
+        - style.css
+        - Dockerfile
+        - .dockerignore
+
+  - event: manual
+    evaluate: 'PIPELINE == "keenetic/config"'
+
+steps:
+  deploy:
+    image: alpine/ansible:latest
+
+    environment:
+      SSH_KEY:
+        from_secret: ssh_key
+
+    commands:
+      - |
+        if [ "$CI_PIPELINE_EVENT" = "manual" ]; then
+          if [ -z "$ROLE" ]; then
+            echo "ERROR: ROLE parameter is required"
+            exit 1
+          fi
+
+          if [ -z "$TARGET" ]; then
+            echo "ERROR: TARGET parameter is required"
+            exit 1
+          fi
+        else
+          ROLE="keenetic/config"
+          TARGET="keenetic_lxc"
+        fi
+
+        echo "ROLE=$ROLE"
+        echo "TARGET=$TARGET"
+
+        # sops нужен для расшифровки files/secrets.enc.yml (Basic Auth UI).
+        apk add --no-cache git openssh-client sops
+        sops --version
+
+        mkdir -p ~/.ssh
+        printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+        chmod 600 ~/.ssh/id_ed25519
+
+        # Ansible-роль и плейбуки живут в приватном pve-репозитории.
+        # GitHub по 22 порту недоступен — идём через ssh.github.com:443.
+        cat >> ~/.ssh/config <<'EOF'
+        Host github.com
+          HostName ssh.github.com
+          Port 443
+          User git
+          StrictHostKeyChecking accept-new
+        EOF
+        chmod 600 ~/.ssh/config
+
+        git clone --depth 1 --branch main git@github.com:mishgun64/pve.git pve
+        cd pve
+
+        export ANSIBLE_CONFIG=ansible/ansible.cfg
+        export SOPS_AGE_SSH_PRIVATE_KEY_FILE="$HOME/.ssh/id_ed25519"
+
+        ansible-playbook \
+          -i ansible/hosts_prod \
+          ansible/run_role.yml \
+          -e "role_name=$${ROLE}" \
+          -e "target_hosts=$${TARGET}"

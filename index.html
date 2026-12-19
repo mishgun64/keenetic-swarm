@@ -65,6 +65,66 @@
     </section>
 
     <section class="card">
+      <h2>WireGuard-сервер</h2>
+      <p class="hint">Настройки WireGuard-сервера и его пиров хранятся на LXC. Ключи сервера и пиров генерируются локально; приватные ключи не показываются в интерфейсе, но входят в скачиваемые .conf.</p>
+      <form id="server-form" class="grid-form">
+        <label>Имя сервера
+          <input id="server-name" value="wg0" placeholder="wg0" required autocomplete="off">
+        </label>
+        <label>Address сервера (CIDR)
+          <input id="server-address" value="10.8.0.1/24" placeholder="10.8.0.1/24" required autocomplete="off">
+        </label>
+        <label>ListenPort
+          <input id="server-port" type="number" min="1" max="65535" value="51820" required autocomplete="off">
+        </label>
+        <label>Endpoint для клиентов
+          <input id="server-endpoint" placeholder="vpn.example.com:51820" required autocomplete="off">
+        </label>
+        <label>DNS для клиентов (необязательно)
+          <input id="server-dns" value="1.1.1.1" placeholder="1.1.1.1" autocomplete="off">
+        </label>
+        <label>AllowedIPs клиентов
+          <input id="server-allowed-ips" value="0.0.0.0/0, ::/0" required autocomplete="off">
+        </label>
+        <button type="submit" id="server-submit">Создать сервер</button>
+      </form>
+      <p id="server-empty" class="empty hidden">WireGuard-сервер ещё не настроен.</p>
+      <div id="server-info" class="server-info hidden">
+        <p>Публичный ключ сервера: <code id="server-public-key"></code></p>
+        <p id="server-meta" class="hint"></p>
+        <button type="button" id="download-server-config" class="secondary">Скачать конфиг сервера (.conf)</button>
+      </div>
+      <div id="server-peers" class="hidden">
+        <h3>Пиры</h3>
+        <form id="peer-form" class="grid-form">
+          <label>Имя пира
+            <input id="peer-name" placeholder="router-home" required autocomplete="off">
+          </label>
+          <label>AllowedIP (необязательно)
+            <input id="peer-allowed-ip" placeholder="авто, например 10.8.0.2/32" autocomplete="off">
+          </label>
+          <label>PersistentKeepalive
+            <input id="peer-keepalive" type="number" min="0" max="65535" value="25" autocomplete="off">
+          </label>
+          <label class="checkbox-label">
+            <input id="peer-psk" type="checkbox" checked>
+            PresharedKey (сгенерировать)
+          </label>
+          <button type="submit">Добавить пира</button>
+        </form>
+        <div class="table-wrap">
+          <table id="peers-table">
+            <thead>
+              <tr><th>Имя</th><th>AllowedIP</th><th>PublicKey</th><th>PresharedKey</th><th>Keepalive</th><th>Добавлен</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="peers-empty" class="empty hidden">Пиров пока нет.</p>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>Генератор WireGuard-конфига</h2>
       <p class="hint">Создаёт новый клиентский .conf на LXC: приватный ключ генерируется случайно и остаётся на сервере, а публичный ключ клиента показывается в таблице — добавьте его в [Peer] на VPN-сервере.</p>
       <form id="generate-form" class="grid-form">

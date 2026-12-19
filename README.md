@@ -17,6 +17,11 @@
   Пара ключей Curve25519/X25519 генерируется случайно на LXC на чистом Python
   (stdlib); приватный ключ остаётся в файле, а публичный ключ клиента
   показывается в таблице для добавления в `[Peer]` на VPN-сервере.
+- **WireGuard-сервер**: настройка (Address, ListenPort, Endpoint, DNS,
+  AllowedIPs), генерация ключей сервера, управление пирами (добавление с
+  авто-выделением IP и PresharedKey, удаление, список), скачивание `.conf`
+  сервера и клиентских `.conf` пиров, а также публикация конфига пира
+  в хранилище конфигов роутеров (кнопка «В конфиги роутеров»).
 - **Добавить WireGuard-подключение**: выбранный `.conf` и (необязательно) имя
   интерфейса → `gokeenapi add-awg` на одном роутере или на всех сразу.
 - **Удалить WireGuard-подключение**: ID интерфейса (например `Wireguard0`) →
@@ -41,7 +46,10 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | `GOKEENAPI_BIN` | `gokeenapi` | путь к бинарнику gokeenapi |
 
 `routers.json` содержит логины/пароли роутеров (0600), `wg/*.conf` — приватные
-ключи WireGuard (0600). В API/UI пароли и приватные ключи не возвращаются.
+ключи WireGuard (0600), `wg-server/server.json` — настройки WireGuard-сервера и
+ключи его пиров (0600). Список/state в API/UI не возвращает пароли и приватные
+ключи; они попадают только в явно скачиваемые `.conf` сервера/пиров (под Basic
+Auth).
 
 ## HTTP API
 
@@ -57,6 +65,13 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | POST | `/api/configs` | `{name?, content}` — загрузить `.conf` |
 | POST | `/api/configs/generate` | `{name?, address, dns?, peer_public_key, preshared_key?, endpoint, allowed_ips?, persistent_keepalive?}` — сгенерировать `.conf` |
 | DELETE | `/api/configs/<name>` | удалить `.conf` |
+| GET | `/api/server` | состояние WireGuard-сервера и пиров (без приватных ключей) |
+| POST | `/api/server` | создать/обновить сервер `{name?, address, listen_port?, endpoint, dns?, allowed_ips?}` |
+| GET | `/api/server/config` | скачать `.conf` сервера (с ключами) |
+| POST | `/api/server/peers` | добавить пира `{name, allowed_ip?, preshared_key?, use_preshared_key?, persistent_keepalive?}` |
+| DELETE | `/api/server/peers/<id>` | удалить пира |
+| GET | `/api/server/peers/<id>/config` | скачать клиентский `.conf` пира (с ключами) |
+| POST | `/api/server/peers/<id>/publish` | сохранить `.conf` пира в `/data/wg/<name>.conf` для роутеров |
 | GET | `/api/routers/<id>/interfaces?type=Wireguard` | список интерфейсов |
 | POST | `/api/actions/add-wg` | `{router: "all"\|<id>, config, interface_name?}` |
 | POST | `/api/actions/delete-wg` | `{router: "all"\|<id>, interface_id}` |

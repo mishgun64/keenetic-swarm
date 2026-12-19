@@ -6,6 +6,9 @@
   * хранилище WireGuard-конфигов (.conf) в data-каталоге LXC;
   * генератор WireGuard-конфигов (ключи Curve25519/X25519 генерируются
     локально, без внешних зависимостей);
+  * настройка WireGuard-сервера, генерация его ключей и управление пирами
+    (список, добавление, удаление, выгрузка .conf сервера и пиров,
+    публикация клиентского конфига пира в хранилище конфигов роутеров);
   * добавление WireGuard-подключения на одном роутере или на всех сразу
     (gokeenapi add-awg);
   * удаление WireGuard-подключения (gokeenapi exec no interface <id>);
@@ -30,6 +33,15 @@ HTTP Basic Auth: KEENETIC_UI_USER / KEENETIC_UI_PASSWORD (из sops-секрет
                                              peer_public_key, preshared_key?, endpoint,
                                              allowed_ips?, persistent_keepalive?}
   DELETE /api/configs/<name>                 удалить .conf
+  GET    /api/server                         состояние WireGuard-сервера и пиров
+  POST   /api/server                         создать/обновить настройки сервера
+  GET    /api/server/config                  скачать .conf сервера (с ключами)
+  POST   /api/server/peers                   добавить пира {name, allowed_ip?,
+                                             preshared_key?, use_preshared_key?,
+                                             persistent_keepalive?}
+  DELETE /api/server/peers/<id>              удалить пира
+  GET    /api/server/peers/<id>/config       скачать .conf пира (с ключами)
+  POST   /api/server/peers/<id>/publish      сохранить .conf пира в конфиги роутеров
   GET    /api/routers/<id>/interfaces[?type=] интерфейсы роутера
   POST   /api/actions/add-wg                 {router: "all"|<id>, config, interface_name?}
   POST   /api/actions/delete-wg              {router: "all"|<id>, interface_id}
@@ -60,6 +72,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_DIR = DATA_DIR / "wg"
+WG_SERVER_DIR = DATA_DIR / "wg-server"
+WG_SERVER_FILE = WG_SERVER_DIR / "server.json"
 TMP_DIR = DATA_DIR / "tmp"
 CACHE_DIR = DATA_DIR / "gokeenapi"
 ROUTERS_FILE = DATA_DIR / "routers.json"
@@ -79,6 +93,7 @@ TIMEOUT_ADD_WG = 120
 CONF_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 INTERFACE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,63}$")
 INTERFACE_TYPE_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
+PEER_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 IFACE_LINE_RE = re.compile(r"Interface '([^']+)':")
 
@@ -122,6 +137,7 @@ def ensure_dirs():
     for path, mode in (
         (DATA_DIR, 0o750),
         (WG_DIR, 0o700),
+        (WG_SERVER_DIR, 0o700),
         (TMP_DIR, 0o700),
         (CACHE_DIR, 0o700),
     ):
@@ -495,18 +511,7 @@ def build_generated_conf(data):
         except ValueError:
             raise ApiError(400, "PresharedKey — некорректный base64-ключ (32 байта)")
 
-    raw_ka = data.get("persistent_keepalive")
-    if raw_ka in (None, ""):
-        keepalive = 25
-    else:
-        if isinstance(raw_ka, bool):
-            raise ApiError(400, "PersistentKeepalive должен быть числом")
-        try:
-            keepalive = int(raw_ka)
-        except (TypeError, ValueError):
-            raise ApiError(400, "PersistentKeepalive должен быть числом")
-        if not 0 <= keepalive <= 65535:
-            raise ApiError(400, "PersistentKeepalive должен быть от 0 до 65535")
+    keepalive = parse_keepalive(data.get("persistent_keepalive"), 25)
 
     private_raw, public_raw = generate_wg_keypair()
     lines = [
@@ -534,6 +539,336 @@ def conf_path(name):
     if not path.is_file():
         raise ApiError(404, f"WireGuard-конфиг «{normalized}» не найден")
     return path
+
+
+#------------------------------------WireGuard-сервер------------------------------------
+
+def normalize_name_field(value, label, default=None):
+    raw = str(value or "").strip()
+    if not raw:
+        if default is not None:
+            return default
+        raise ApiError(400, f"Укажите имя {label}")
+    if not CONF_NAME_RE.match(raw):
+        raise ApiError(
+            400,
+            f"Недопустимое имя {label}: разрешены латиница, цифры, точка, дефис "
+            "и подчёркивание (до 64 символов)",
+        )
+    return raw
+
+
+def parse_keepalive(value, default=25):
+    if value in (None, ""):
+        return default
+    if isinstance(value, bool):
+        raise ApiError(400, "PersistentKeepalive должен быть числом")
+    try:
+        keepalive = int(value)
+    except (TypeError, ValueError):
+        raise ApiError(400, "PersistentKeepalive должен быть числом")
+    if not 0 <= keepalive <= 65535:
+        raise ApiError(400, "PersistentKeepalive должен быть от 0 до 65535")
+    return keepalive
+
+
+def normalize_server_address(value):
+    raw = str(value or "").strip()
+    if not raw:
+        raise ApiError(400, "Укажите Address сервера, например 10.8.0.1/24")
+    if any(ch in raw for ch in "\r\n\t ,"):
+        raise ApiError(400, "Address сервера должен быть одним адресом с префиксом")
+    if "/" not in raw:
+        raise ApiError(400, "Укажите Address сервера с префиксом сети, например 10.8.0.1/24")
+    try:
+        iface = ipaddress.ip_interface(raw)
+    except ValueError:
+        raise ApiError(400, f"Некорректный Address сервера: {raw}")
+    if iface.version != 4:
+        raise ApiError(400, "Поддерживается только IPv4-сеть сервера")
+    prefix = iface.network.prefixlen
+    if prefix < 8 or prefix > 30:
+        raise ApiError(400, "Префикс сети сервера должен быть от /8 до /30")
+    net = iface.network
+    if iface.ip in (net.network_address, net.broadcast_address):
+        raise ApiError(400, "Address сервера не может быть адресом сети или broadcast")
+    return str(iface)
+
+
+def normalize_listen_port(value):
+    if value in (None, ""):
+        return 51820
+    if isinstance(value, bool):
+        raise ApiError(400, "ListenPort должен быть числом")
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise ApiError(400, "ListenPort должен быть числом")
+    if not 1 <= port <= 65535:
+        raise ApiError(400, "ListenPort должен быть от 1 до 65535")
+    return port
+
+
+def normalize_peer_allowed_ip(value, server, skip_peer_id=None):
+    """Возвращает IPv4/32 пира; при пустом значении выделяет следующий адрес."""
+    raw = str(value or "").strip()
+    server_iface = ipaddress.ip_interface(server["address"])
+    net = server_iface.network
+    server_ip = server_iface.ip
+    used = set()
+    for peer in server.get("peers", []):
+        if skip_peer_id and peer.get("id") == skip_peer_id:
+            continue
+        try:
+            used.add(ipaddress.ip_interface(peer["allowed_ip"]).ip)
+        except (KeyError, ValueError):
+            continue
+
+    if raw:
+        if any(ch in raw for ch in "\r\n\t ,"):
+            raise ApiError(400, "AllowedIP пира должен быть одним IPv4/32")
+        try:
+            iface = ipaddress.ip_interface(raw)
+        except ValueError:
+            raise ApiError(400, f"Некорректный AllowedIP пира: {raw}")
+        if iface.version != 4 or iface.network.prefixlen != 32:
+            raise ApiError(400, "AllowedIP пира должен быть IPv4-адресом с маской /32")
+        ip = iface.ip
+        if ip not in net:
+            raise ApiError(400, f"AllowedIP {ip} не входит в сеть сервера {net}")
+        if ip in (net.network_address, net.broadcast_address):
+            raise ApiError(400, "AllowedIP пира не может быть адресом сети или broadcast")
+        if ip == server_ip:
+            raise ApiError(400, "AllowedIP пира совпадает с Address сервера")
+        if ip in used:
+            raise ApiError(409, f"AllowedIP {ip} уже занят другим пиром")
+        return f"{ip}/32"
+
+    for host in net.hosts():
+        if host == server_ip or host in used:
+            continue
+        return f"{host}/32"
+    raise ApiError(400, "В сети сервера не осталось свободных адресов для пиров")
+
+
+def load_server():
+    try:
+        raw = WG_SERVER_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        log.error("Повреждён %s — считаю сервер не настроенным", WG_SERVER_FILE)
+        return None
+    required = (
+        "name",
+        "address",
+        "listen_port",
+        "endpoint",
+        "dns",
+        "allowed_ips",
+        "private_key",
+        "public_key",
+        "peers",
+    )
+    if not isinstance(data, dict) or any(key not in data for key in required):
+        log.error("Некорректная структура %s", WG_SERVER_FILE)
+        return None
+    if not isinstance(data.get("peers"), list):
+        return None
+    return data
+
+
+def save_server(server):
+    WG_SERVER_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(WG_SERVER_DIR, 0o700)
+    except OSError:
+        pass
+    payload = json.dumps(server, ensure_ascii=False, indent=2) + "\n"
+    fd, tmp_path = tempfile.mkstemp(prefix=".server-", suffix=".json", dir=str(WG_SERVER_DIR))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_path, WG_SERVER_FILE)
+        os.chmod(WG_SERVER_FILE, 0o600)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+def public_peer(peer):
+    return {
+        "id": peer.get("id", ""),
+        "name": peer.get("name", ""),
+        "allowed_ip": peer.get("allowed_ip", ""),
+        "public_key": peer.get("public_key", ""),
+        "has_preshared_key": bool(peer.get("preshared_key")),
+        "persistent_keepalive": peer.get("persistent_keepalive", 25),
+        "created": peer.get("created", ""),
+    }
+
+
+def public_server(server):
+    return {
+        "name": server["name"],
+        "address": server["address"],
+        "listen_port": server["listen_port"],
+        "endpoint": server["endpoint"],
+        "dns": server["dns"],
+        "allowed_ips": server["allowed_ips"],
+        "public_key": server["public_key"],
+        "created": server.get("created", ""),
+        "updated": server.get("updated", ""),
+        "config_filename": f"{server['name']}.conf",
+        "peers": [public_peer(peer) for peer in server["peers"]],
+    }
+
+
+def find_peer(server, peer_id):
+    for peer in server["peers"]:
+        if peer.get("id") == peer_id:
+            return peer
+    return None
+
+
+def build_server_conf(server):
+    lines = [
+        "[Interface]",
+        f"Address = {server['address']}",
+        f"ListenPort = {server['listen_port']}",
+        f"PrivateKey = {server['private_key']}",
+    ]
+    for peer in server["peers"]:
+        lines += [
+            "",
+            "[Peer]",
+            f"# {peer['name']}",
+            f"PublicKey = {peer['public_key']}",
+        ]
+        if peer.get("preshared_key"):
+            lines.append(f"PresharedKey = {peer['preshared_key']}")
+        lines.append(f"AllowedIPs = {peer['allowed_ip']}")
+    return "\n".join(lines) + "\n"
+
+
+def build_peer_client_conf(server, peer):
+    lines = [
+        "[Interface]",
+        f"PrivateKey = {peer['private_key']}",
+        f"Address = {peer['allowed_ip']}",
+    ]
+    if server.get("dns"):
+        lines.append(f"DNS = {server['dns']}")
+    lines += ["", "[Peer]", f"PublicKey = {server['public_key']}"]
+    if peer.get("preshared_key"):
+        lines.append(f"PresharedKey = {peer['preshared_key']}")
+    lines += [
+        f"AllowedIPs = {server['allowed_ips']}",
+        f"Endpoint = {server['endpoint']}",
+    ]
+    if peer.get("persistent_keepalive"):
+        lines.append(f"PersistentKeepalive = {peer['persistent_keepalive']}")
+    return "\n".join(lines) + "\n"
+
+
+def apply_server_settings(data, existing=None):
+    default_name = existing["name"] if existing is not None else "wg0"
+    name = normalize_name_field(data.get("name"), "сервера", default_name)
+    address = normalize_server_address(data.get("address"))
+    listen_port = normalize_listen_port(data.get("listen_port"))
+    endpoint = normalize_endpoint(data.get("endpoint"))
+    dns = normalize_wg_dns(data.get("dns"))
+    allowed_ips = normalize_wg_allowed_ips(data.get("allowed_ips"))
+
+    if existing is not None:
+        server_iface = ipaddress.ip_interface(address)
+        net = server_iface.network
+        server_ip = server_iface.ip
+        for peer in existing.get("peers", []):
+            try:
+                peer_ip = ipaddress.ip_interface(peer.get("allowed_ip", "")).ip
+            except ValueError:
+                peer_ip = None
+            if (
+                peer_ip is None
+                or peer_ip not in net
+                or peer_ip == server_ip
+                or peer_ip in (net.network_address, net.broadcast_address)
+            ):
+                raise ApiError(
+                    400,
+                    f"Пир «{peer.get('name', '?')}» ({peer.get('allowed_ip', '?')}) "
+                    f"не входит в новую сеть сервера {address}",
+                )
+
+    timestamp = now_iso()
+    if existing is None:
+        private_raw, public_raw = generate_wg_keypair()
+        return {
+            "name": name,
+            "address": address,
+            "listen_port": listen_port,
+            "endpoint": endpoint,
+            "dns": dns,
+            "allowed_ips": allowed_ips,
+            "private_key": encode_wg_key(private_raw),
+            "public_key": encode_wg_key(public_raw),
+            "peers": [],
+            "created": timestamp,
+            "updated": timestamp,
+        }
+
+    updated = dict(existing)
+    updated.update(
+        {
+            "name": name,
+            "address": address,
+            "listen_port": listen_port,
+            "endpoint": endpoint,
+            "dns": dns,
+            "allowed_ips": allowed_ips,
+            "updated": timestamp,
+        }
+    )
+    return updated
+
+
+def add_peer_to_server(server, data):
+    name = normalize_name_field(data.get("name"), "пира")
+    if any(peer.get("name", "").lower() == name.lower() for peer in server["peers"]):
+        raise ApiError(409, f"Пир с именем «{name}» уже существует")
+    allowed_ip = normalize_peer_allowed_ip(data.get("allowed_ip"), server)
+    keepalive = parse_keepalive(data.get("persistent_keepalive"), 25)
+
+    raw_psk = data.get("preshared_key")
+    if raw_psk not in (None, ""):
+        try:
+            _, preshared_key = decode_wg_key(raw_psk)
+        except ValueError:
+            raise ApiError(400, "PresharedKey — некорректный base64-ключ (32 байта)")
+    else:
+        use_psk = data.get("use_preshared_key", True)
+        if not isinstance(use_psk, bool):
+            raise ApiError(400, "use_preshared_key должен быть true или false")
+        preshared_key = encode_wg_key(os.urandom(32)) if use_psk else ""
+
+    private_raw, public_raw = generate_wg_keypair()
+    peer = {
+        "id": uuid.uuid4().hex[:12],
+        "name": name,
+        "allowed_ip": allowed_ip,
+        "private_key": encode_wg_key(private_raw),
+        "public_key": encode_wg_key(public_raw),
+        "preshared_key": preshared_key,
+        "persistent_keepalive": keepalive,
+        "created": now_iso(),
+    }
+    server["peers"].append(peer)
+    server["updated"] = now_iso()
+    return peer
 
 
 #------------------------------------gokeenapi------------------------------------
@@ -784,6 +1119,36 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"routers": routers, "configs": configs})
             return
 
+        if method == "GET" and path == "/api/server":
+            self._get_server()
+            return
+
+        if method == "POST" and path == "/api/server":
+            self._save_server()
+            return
+
+        if method == "GET" and path == "/api/server/config":
+            self._download_server_config()
+            return
+
+        if method == "POST" and path == "/api/server/peers":
+            self._add_peer()
+            return
+
+        if path.startswith("/api/server/peers/"):
+            rest = path[len("/api/server/peers/"):]
+            parts = rest.split("/")
+            peer_id = unquote(parts[0]) if parts and parts[0] else ""
+            if len(parts) == 1 and method == "DELETE":
+                self._delete_peer(peer_id)
+                return
+            if len(parts) == 2 and parts[1] == "config" and method == "GET":
+                self._download_peer_config(peer_id)
+                return
+            if len(parts) == 2 and parts[1] == "publish" and method == "POST":
+                self._publish_peer_config(peer_id)
+                return
+
         if method == "POST" and path == "/api/routers":
             self._add_router()
             return
@@ -915,6 +1280,125 @@ class Handler(BaseHTTPRequestHandler):
                 "type": iface_type,
                 "interfaces": interfaces,
                 "output": output,
+            },
+        )
+
+    #------------------------------------WireGuard-сервер------------------------------------
+
+    def _get_server(self):
+        with STATE_LOCK:
+            server = load_server()
+        self._json(
+            200,
+            {
+                "configured": server is not None,
+                "server": public_server(server) if server is not None else None,
+            },
+        )
+
+    def _save_server(self):
+        data = self._read_json()
+        with STATE_LOCK:
+            existing = load_server()
+            server = apply_server_settings(data, existing)
+            save_server(server)
+        log.info("%s WireGuard-сервер %s", "Обновлён" if existing else "Создан", server["name"])
+        self._json(201 if existing is None else 200, {"server": public_server(server)})
+
+    def _download_server_config(self):
+        with STATE_LOCK:
+            server = load_server()
+        if server is None:
+            raise ApiError(404, "WireGuard-сервер не настроен")
+        filename = f"{server['name']}.conf"
+        self._send(
+            200,
+            build_server_conf(server),
+            "text/plain; charset=utf-8",
+            {
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+
+    def _add_peer(self):
+        data = self._read_json()
+        with STATE_LOCK:
+            server = load_server()
+            if server is None:
+                raise ApiError(400, "Сначала создайте WireGuard-сервер")
+            peer = add_peer_to_server(server, data)
+            save_server(server)
+        log.info("Добавлен пир %s (%s) на сервер %s", peer["name"], peer["allowed_ip"], server["name"])
+        self._json(201, {"peer": public_peer(peer), "server": public_server(server)})
+
+    def _validate_peer_id(self, peer_id):
+        if not PEER_ID_RE.match(peer_id or ""):
+            raise ApiError(400, "Некорректный ID пира")
+
+    def _delete_peer(self, peer_id):
+        self._validate_peer_id(peer_id)
+        with STATE_LOCK:
+            server = load_server()
+            if server is None:
+                raise ApiError(404, "WireGuard-сервер не настроен")
+            peer = find_peer(server, peer_id)
+            if peer is None:
+                raise ApiError(404, "Пир не найден")
+            server["peers"] = [p for p in server["peers"] if p.get("id") != peer_id]
+            server["updated"] = now_iso()
+            save_server(server)
+        log.info("Удалён пир %s (%s) с сервера %s", peer["name"], peer["allowed_ip"], server["name"])
+        self._json(200, {"ok": True, "server": public_server(server)})
+
+    def _download_peer_config(self, peer_id):
+        self._validate_peer_id(peer_id)
+        with STATE_LOCK:
+            server = load_server()
+            if server is None:
+                raise ApiError(404, "WireGuard-сервер не настроен")
+            peer = find_peer(server, peer_id)
+            if peer is None:
+                raise ApiError(404, "Пир не найден")
+            content = build_peer_client_conf(server, peer)
+        filename = f"{peer['name']}.conf"
+        self._send(
+            200,
+            content,
+            "text/plain; charset=utf-8",
+            {
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+
+    def _publish_peer_config(self, peer_id):
+        self._validate_peer_id(peer_id)
+        data = self._read_json()
+        with STATE_LOCK:
+            server = load_server()
+            if server is None:
+                raise ApiError(404, "WireGuard-сервер не настроен")
+            peer = find_peer(server, peer_id)
+            if peer is None:
+                raise ApiError(404, "Пир не найден")
+            raw_name = data.get("name") or peer["name"]
+            name = normalize_conf_name(str(raw_name))
+            content = build_peer_client_conf(server, peer)
+            validate_wg_conf(content)
+            path = save_conf_file(name, content)
+            summary = summarize_wg_conf(content)
+        log.info("Конфиг пира %s сохранён в конфиги роутеров как %s", peer["name"], name)
+        self._json(
+            201,
+            {
+                "config": {
+                    "name": name,
+                    "filename": f"{name}.conf",
+                    "size": len(content.encode("utf-8")),
+                    "modified": parse_iso_mtime(path),
+                    **summary,
+                }
             },
         )
 

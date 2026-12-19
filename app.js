@@ -2,7 +2,7 @@
 
 const $ = (selector) => document.querySelector(selector);
 
-const state = { routers: [], configs: [] };
+const state = { routers: [], configs: [], server: null };
 let busy = false;
 
 async function api(path, options = {}) {
@@ -166,6 +166,148 @@ function renderConfigs() {
   }
 }
 
+function renderPeers(peers) {
+  const tbody = $('#peers-table tbody');
+  tbody.innerHTML = '';
+  $('#peers-empty').classList.toggle('hidden', peers.length > 0);
+  $('#peers-table').classList.toggle('hidden', peers.length === 0);
+
+  for (const peer of peers) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><strong>${escapeHtml(peer.name)}</strong></td>
+      <td><code>${escapeHtml(peer.allowed_ip)}</code></td>
+      <td><code>${escapeHtml(peer.public_key)}</code></td>
+      <td>${peer.has_preshared_key ? 'да' : 'нет'}</td>
+      <td>${escapeHtml(peer.persistent_keepalive ?? 0)}</td>
+      <td>${escapeHtml(formatDate(peer.created))}</td>
+      <td class="actions"></td>`;
+    const actions = tr.querySelector('.actions');
+
+    const downloadBtn = document.createElement('button');
+    downloadBtn.type = 'button';
+    downloadBtn.className = 'secondary small';
+    downloadBtn.textContent = 'Скачать .conf';
+    downloadBtn.addEventListener('click', async () => {
+      try {
+        await downloadFromApi(
+          `/api/server/peers/${encodeURIComponent(peer.id)}/config`,
+          `${peer.name}.conf`,
+        );
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+    actions.appendChild(downloadBtn);
+    actions.appendChild(document.createTextNode(' '));
+
+    const publishBtn = document.createElement('button');
+    publishBtn.type = 'button';
+    publishBtn.className = 'secondary small';
+    publishBtn.textContent = 'В конфиги роутеров';
+    publishBtn.addEventListener('click', async () => {
+      try {
+        setBusy(true);
+        const data = await api(`/api/server/peers/${encodeURIComponent(peer.id)}/publish`, {
+          method: 'POST',
+          body: { name: peer.name },
+        });
+        await refresh();
+        renderResult([{
+          router_name: `Пир ${peer.name}`,
+          ok: true,
+          output: `Конфиг сохранён как «${data.config?.name || peer.name}» и доступен для добавления на роутеры.`,
+        }]);
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+    actions.appendChild(publishBtn);
+    actions.appendChild(document.createTextNode(' '));
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'danger small';
+    delBtn.textContent = 'Удалить';
+    delBtn.addEventListener('click', async () => {
+      if (!confirm(`Удалить пира «${peer.name}» (${peer.allowed_ip})?`)) return;
+      try {
+        setBusy(true);
+        await api(`/api/server/peers/${encodeURIComponent(peer.id)}`, { method: 'DELETE' });
+        await refresh();
+        renderResult([{
+          router_name: `Пир ${peer.name}`,
+          ok: true,
+          output: 'Пир удалён с WireGuard-сервера.',
+        }]);
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+    actions.appendChild(delBtn);
+    tbody.appendChild(tr);
+  }
+}
+
+function renderServer() {
+  const server = state.server;
+  const info = $('#server-info');
+  const peersWrap = $('#server-peers');
+  const empty = $('#server-empty');
+
+  if (!server) {
+    empty.classList.remove('hidden');
+    info.classList.add('hidden');
+    peersWrap.classList.add('hidden');
+    $('#server-submit').textContent = 'Создать сервер';
+    return;
+  }
+
+  empty.classList.add('hidden');
+  info.classList.remove('hidden');
+  peersWrap.classList.remove('hidden');
+  $('#server-submit').textContent = 'Сохранить настройки';
+  $('#server-name').value = server.name;
+  $('#server-address').value = server.address;
+  $('#server-port').value = server.listen_port;
+  $('#server-endpoint').value = server.endpoint;
+  $('#server-dns').value = server.dns || '';
+  $('#server-allowed-ips').value = server.allowed_ips;
+  $('#server-public-key').textContent = server.public_key;
+  $('#server-meta').textContent = `Address: ${server.address}, порт: ${server.listen_port}, пиров: ${server.peers.length}, обновлён: ${formatDate(server.updated)}`;
+  renderPeers(server.peers || []);
+}
+
+async function downloadFromApi(path, fallbackName) {
+  const resp = await fetch(path);
+  if (!resp.ok) {
+    const contentType = resp.headers.get('content-type') || '';
+    let message = `HTTP ${resp.status}`;
+    if (contentType.includes('application/json')) {
+      const payload = await resp.json();
+      if (payload && payload.error) message = payload.error;
+    }
+    throw new Error(message);
+  }
+  const blob = await resp.blob();
+  let filename = fallbackName;
+  const disposition = resp.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  if (match) filename = match[1];
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function fillSelect(select, options, keepValue = true) {
   const previous = keepValue ? select.value : '';
   select.innerHTML = '';
@@ -192,12 +334,14 @@ function renderControls() {
 }
 
 async function refresh() {
-  const data = await api('/api/state');
+  const [data, serverData] = await Promise.all([api('/api/state'), api('/api/server')]);
   state.routers = data.routers || [];
   state.configs = data.configs || [];
+  state.server = serverData.configured ? serverData.server : null;
   renderRouters();
   renderConfigs();
   renderControls();
+  renderServer();
 }
 
 async function loadInterfaces() {
@@ -233,6 +377,73 @@ async function loadInterfaces() {
 }
 
 function bindForms() {
+  $('#server-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const existed = Boolean(state.server);
+    const payload = {
+      name: $('#server-name').value.trim(),
+      address: $('#server-address').value.trim(),
+      listen_port: $('#server-port').value.trim(),
+      endpoint: $('#server-endpoint').value.trim(),
+      dns: $('#server-dns').value.trim(),
+      allowed_ips: $('#server-allowed-ips').value.trim(),
+    };
+    try {
+      setBusy(true);
+      await api('/api/server', { method: 'POST', body: payload });
+      await refresh();
+      renderResult([{
+        router_name: 'WireGuard-сервер',
+        ok: true,
+        output: existed
+          ? 'Настройки сервера сохранены (ключи и пиры не изменились).'
+          : 'Сервер создан, пара ключей сгенерирована.',
+      }]);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  $('#download-server-config').addEventListener('click', async () => {
+    if (!state.server) return;
+    try {
+      await downloadFromApi('/api/server/config', `${state.server.name}.conf`);
+    } catch (err) {
+      showError(err.message);
+    }
+  });
+
+  $('#peer-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!state.server) {
+      showError('Сначала создайте WireGuard-сервер');
+      return;
+    }
+    const payload = {
+      name: $('#peer-name').value.trim(),
+      allowed_ip: $('#peer-allowed-ip').value.trim(),
+      persistent_keepalive: $('#peer-keepalive').value.trim(),
+      use_preshared_key: $('#peer-psk').checked,
+    };
+    try {
+      setBusy(true);
+      const data = await api('/api/server/peers', { method: 'POST', body: payload });
+      event.target.reset();
+      await refresh();
+      renderResult([{
+        router_name: `Пир ${data.peer?.name || payload.name}`,
+        ok: true,
+        output: `Пир добавлен: AllowedIP ${data.peer?.allowed_ip || '—'}, PublicKey ${data.peer?.public_key || '—'}`,
+      }]);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
   $('#router-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const payload = {

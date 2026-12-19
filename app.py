@@ -4,6 +4,8 @@
 Возможности:
   * добавление роутеров по IP (логин/пароль администратора Keenetic);
   * хранилище WireGuard-конфигов (.conf) в data-каталоге LXC;
+  * генератор WireGuard-конфигов (ключи Curve25519/X25519 генерируются
+    локально, без внешних зависимостей);
   * добавление WireGuard-подключения на одном роутере или на всех сразу
     (gokeenapi add-awg);
   * удаление WireGuard-подключения (gokeenapi exec no interface <id>);
@@ -24,6 +26,9 @@ HTTP Basic Auth: KEENETIC_UI_USER / KEENETIC_UI_PASSWORD (из sops-секрет
   POST   /api/routers                        добавить роутер {ip, name?, login, password}
   DELETE /api/routers/<id>                   удалить роутер
   POST   /api/configs                        загрузить .conf {name?, content}
+  POST   /api/configs/generate               сгенерировать .conf {name?, address, dns?,
+                                             peer_public_key, preshared_key?, endpoint,
+                                             allowed_ips?, persistent_keepalive?}
   DELETE /api/configs/<name>                 удалить .conf
   GET    /api/routers/<id>/interfaces[?type=] интерфейсы роутера
   POST   /api/actions/add-wg                 {router: "all"|<id>, config, interface_name?}
@@ -231,18 +236,107 @@ def validate_wg_conf(text):
 
 
 def summarize_wg_conf(text):
-    """Краткая сводка для UI: без PrivateKey/PresharedKey и прочих секретов."""
+    """Краткая сводка для UI: без PrivateKey/PresharedKey и прочих секретов.
+
+    Публичный ключ клиента (производный от PrivateKey) показывается, чтобы
+    администратор мог добавить его в [Peer] на VPN-сервере.
+    """
     sections = parse_wg_sections(text)
     iface = next((s for s in sections if s["type"] == "interface"), {"values": {}})
     peers = [s["values"] for s in sections if s["type"] == "peer"]
+    public_key = ""
+    try:
+        private_raw, _ = decode_wg_key(iface["values"].get("privatekey", ""))
+        public_key = encode_wg_key(wg_public_key(private_raw))
+    except ValueError:
+        pass
     summary = {
         "address": iface["values"].get("address", ""),
         "dns": iface["values"].get("dns", ""),
+        "public_key": public_key,
         "endpoints": [p.get("endpoint", "") for p in peers if p.get("endpoint")],
         "allowed_ips": [p.get("allowedips", "") for p in peers if p.get("allowedips")],
         "peers": len(peers),
     }
     return summary
+
+
+#------------------------------------Генерация ключей WireGuard------------------------------------
+# Curve25519/X25519 на чистом Python: WireGuard-ключи — это 32-байтовые скаляры
+# и точки Curve25519, публичный ключ = X25519(private, basepoint).
+
+X25519_P = 2**255 - 19
+X25519_A24 = 121665
+X25519_BASEPOINT = bytes([9]) + bytes(31)
+WG_KEY_B64_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+
+
+def encode_wg_key(raw):
+    return base64.b64encode(raw).decode("ascii")
+
+
+def decode_wg_key(value):
+    """Проверяет base64-ключ WireGuard (32 байта). Возвращает (bytes, base64)."""
+    raw = str(value or "").strip()
+    if len(raw) == 43:
+        raw += "="
+    if not WG_KEY_B64_RE.match(raw):
+        raise ValueError("not a base64 32-byte key")
+    data = base64.b64decode(raw, validate=True)
+    if len(data) != 32:
+        raise ValueError("not a 32-byte key")
+    return data, raw
+
+
+def x25519(scalar_bytes, u_bytes):
+    """Скалярное умножение X25519 (RFC 7748) на чистом Python."""
+    k = bytearray(scalar_bytes)
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    scalar = int.from_bytes(k, "little")
+    x1 = int.from_bytes(u_bytes, "little") & ((1 << 255) - 1)
+    x2, z2 = 1, 0
+    x3, z3 = x1, 1
+    swap = 0
+    p = X25519_P
+    for bit in range(254, -1, -1):
+        kt = (scalar >> bit) & 1
+        swap ^= kt
+        if swap:
+            x2, x3 = x3, x2
+            z2, z3 = z3, z2
+        swap = kt
+        a = (x2 + z2) % p
+        aa = (a * a) % p
+        b = (x2 - z2) % p
+        bb = (b * b) % p
+        e = (aa - bb) % p
+        c = (x3 + z3) % p
+        d = (x3 - z3) % p
+        da = (d * a) % p
+        cb = (c * b) % p
+        x3 = pow(da + cb, 2, p)
+        z3 = (x1 * pow(da - cb, 2, p)) % p
+        x2 = (aa * bb) % p
+        z2 = (e * (aa + X25519_A24 * e)) % p
+    if swap:
+        x2, x3 = x3, x2
+        z2, z3 = z3, z2
+    return ((x2 * pow(z2, p - 2, p)) % p).to_bytes(32, "little")
+
+
+def generate_wg_keypair():
+    """Возвращает (private_raw, public_raw) — private уже с зажимом (clamp)."""
+    private_raw = bytearray(os.urandom(32))
+    private_raw[0] &= 248
+    private_raw[31] = (private_raw[31] & 127) | 64
+    private_raw = bytes(private_raw)
+    return private_raw, x25519(private_raw, X25519_BASEPOINT)
+
+
+def wg_public_key(private_raw):
+    return x25519(private_raw, X25519_BASEPOINT)
 
 
 def list_configs():
@@ -268,6 +362,170 @@ def list_configs():
             }
         )
     return configs
+
+
+def save_conf_file(name, text):
+    """Атомарно сохраняет конфиг с правами 0600. Вызывать под STATE_LOCK."""
+    path = WG_DIR / f"{name}.conf"
+    if path.exists():
+        raise ApiError(409, f"Конфиг «{name}» уже существует")
+    fd, tmp_path = tempfile.mkstemp(prefix=".conf-", suffix=".conf", dir=str(WG_DIR))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+    return path
+
+
+def normalize_endpoint(value):
+    raw = str(value or "").strip()
+    if not raw:
+        raise ApiError(400, "Укажите Endpoint сервера, например vpn.example.com:51820")
+    if any(ch in raw for ch in "\r\n\t "):
+        raise ApiError(400, "Некорректный Endpoint")
+    if raw.startswith("["):
+        host, sep, rest = raw[1:].partition("]")
+        if not sep or not rest.startswith(":"):
+            raise ApiError(400, "Некорректный Endpoint: ожидается [IPv6]:порт")
+        port_raw = rest[1:]
+    else:
+        host, sep, port_raw = raw.rpartition(":")
+        if not sep or not host:
+            raise ApiError(400, "Укажите Endpoint в формате хост:порт")
+        if ":" in host:
+            raise ApiError(400, "IPv6-адрес в Endpoint укажите в квадратных скобках")
+    try:
+        port = int(port_raw)
+    except ValueError:
+        raise ApiError(400, "Некорректный порт в Endpoint")
+    if not 1 <= port <= 65535:
+        raise ApiError(400, "Порт Endpoint должен быть от 1 до 65535")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+        if len(host) > 253 or not HOSTNAME_RE.match(host):
+            raise ApiError(400, "Некорректный адрес хоста в Endpoint")
+    if ip is not None and ip.version == 6:
+        return f"[{ip}]:{port}"
+    return f"{ip if ip is not None else host}:{port}"
+
+
+HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+
+
+def split_csv(value, label, max_items=16):
+    text = str(value or "").strip()
+    if any(ch in text for ch in "\r\n"):
+        raise ApiError(400, f"Недопустимый перевод строки в поле {label}")
+    items = [part.strip() for part in text.split(",")]
+    items = [part for part in items if part]
+    if len(items) > max_items:
+        raise ApiError(400, f"Слишком много значений в поле {label} (максимум {max_items})")
+    return items
+
+
+def normalize_wg_address(value):
+    items = split_csv(value, "Address")
+    if not items:
+        raise ApiError(400, "Укажите Address туннеля, например 10.8.0.2/32")
+    result = []
+    for item in items:
+        try:
+            result.append(str(ipaddress.ip_interface(item)))
+        except ValueError:
+            raise ApiError(400, f"Некорректный Address: {item}")
+    return ", ".join(result)
+
+
+def normalize_wg_dns(value):
+    items = split_csv(value, "DNS", max_items=8)
+    result = []
+    for item in items:
+        try:
+            result.append(str(ipaddress.ip_address(item)))
+        except ValueError:
+            raise ApiError(400, f"Некорректный DNS-адрес: {item}")
+    return ", ".join(result)
+
+
+def normalize_wg_allowed_ips(value):
+    items = split_csv(value, "AllowedIPs", max_items=64)
+    if not items:
+        items = ["0.0.0.0/0", "::/0"]
+    result = []
+    for item in items:
+        try:
+            result.append(str(ipaddress.ip_network(item, strict=False)))
+        except ValueError:
+            raise ApiError(400, f"Некорректный AllowedIPs: {item}")
+    return ", ".join(result)
+
+
+def build_generated_conf(data):
+    """Валидирует параметры и собирает текст нового WireGuard-конфига."""
+    for field in ("peer_public_key", "preshared_key", "endpoint", "address", "dns", "allowed_ips"):
+        value = data.get(field)
+        if value is not None and not isinstance(value, str):
+            raise ApiError(400, f"Поле {field} должно быть строкой")
+
+    address = normalize_wg_address(data.get("address"))
+    dns = normalize_wg_dns(data.get("dns"))
+    allowed_ips = normalize_wg_allowed_ips(data.get("allowed_ips"))
+    endpoint = normalize_endpoint(data.get("endpoint"))
+
+    try:
+        _, peer_public_key = decode_wg_key(data.get("peer_public_key"))
+    except ValueError:
+        raise ApiError(400, "PublicKey сервера — некорректный base64-ключ (32 байта)")
+
+    preshared_key = ""
+    raw_psk = data.get("preshared_key")
+    if raw_psk:
+        try:
+            _, preshared_key = decode_wg_key(raw_psk)
+        except ValueError:
+            raise ApiError(400, "PresharedKey — некорректный base64-ключ (32 байта)")
+
+    raw_ka = data.get("persistent_keepalive")
+    if raw_ka in (None, ""):
+        keepalive = 25
+    else:
+        if isinstance(raw_ka, bool):
+            raise ApiError(400, "PersistentKeepalive должен быть числом")
+        try:
+            keepalive = int(raw_ka)
+        except (TypeError, ValueError):
+            raise ApiError(400, "PersistentKeepalive должен быть числом")
+        if not 0 <= keepalive <= 65535:
+            raise ApiError(400, "PersistentKeepalive должен быть от 0 до 65535")
+
+    private_raw, public_raw = generate_wg_keypair()
+    lines = [
+        "[Interface]",
+        f"PrivateKey = {encode_wg_key(private_raw)}",
+        f"Address = {address}",
+    ]
+    if dns:
+        lines.append(f"DNS = {dns}")
+    lines += ["", "[Peer]", f"PublicKey = {peer_public_key}"]
+    if preshared_key:
+        lines.append(f"PresharedKey = {preshared_key}")
+    lines += [
+        f"AllowedIPs = {allowed_ips}",
+        f"Endpoint = {endpoint}",
+    ]
+    if keepalive:
+        lines.append(f"PersistentKeepalive = {keepalive}")
+    return "\n".join(lines) + "\n"
 
 
 def conf_path(name):
@@ -541,6 +799,10 @@ class Handler(BaseHTTPRequestHandler):
             self._upload_config()
             return
 
+        if method == "POST" and path == "/api/configs/generate":
+            self._generate_config()
+            return
+
         if method == "DELETE" and path.startswith("/api/configs/"):
             rest = path[len("/api/configs/"):]
             if rest and "/" not in rest:
@@ -677,19 +939,7 @@ class Handler(BaseHTTPRequestHandler):
         name = normalize_conf_name(str(raw_name))
 
         with STATE_LOCK:
-            path = WG_DIR / f"{name}.conf"
-            if path.exists():
-                raise ApiError(409, f"Конфиг «{name}» уже существует")
-            fd, tmp_path = tempfile.mkstemp(prefix=".upload-", suffix=".conf", dir=str(WG_DIR))
-            try:
-                os.fchmod(fd, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(normalized)
-                os.replace(tmp_path, path)
-                os.chmod(path, 0o600)
-            finally:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
+            path = save_conf_file(name, normalized)
             summary = summarize_wg_conf(normalized)
         log.info("Загружен WireGuard-конфиг %s", name)
         self._json(
@@ -699,6 +949,45 @@ class Handler(BaseHTTPRequestHandler):
                     "name": name,
                     "filename": f"{name}.conf",
                     "size": len(raw_bytes),
+                    "modified": parse_iso_mtime(path),
+                    **summary,
+                }
+            },
+        )
+
+    def _generate_config(self):
+        data = self._read_json()
+        content = build_generated_conf(data)
+        if len(content.encode("utf-8")) > MAX_CONF_BYTES:
+            raise ApiError(413, "Сгенерированная конфигурация слишком большая")
+        validate_wg_conf(content)
+
+        raw_name = str(data.get("name") or "").strip()
+        if raw_name:
+            name = normalize_conf_name(raw_name)
+        else:
+            name = ""
+        with STATE_LOCK:
+            if name:
+                path = save_conf_file(name, content)
+            else:
+                for _ in range(16):
+                    candidate = f"wg-{uuid.uuid4().hex[:8]}"
+                    if not (WG_DIR / f"{candidate}.conf").exists():
+                        name = candidate
+                        break
+                if not name:
+                    raise ApiError(500, "Не удалось подобрать свободное имя конфига")
+                path = save_conf_file(name, content)
+            summary = summarize_wg_conf(content)
+        log.info("Сгенерирован WireGuard-конфиг %s", name)
+        self._json(
+            201,
+            {
+                "config": {
+                    "name": name,
+                    "filename": f"{name}.conf",
+                    "size": len(content.encode("utf-8")),
                     "modified": parse_iso_mtime(path),
                     **summary,
                 }

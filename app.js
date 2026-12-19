@@ -140,6 +140,7 @@ function renderConfigs() {
     tr.innerHTML = `
       <td><strong>${escapeHtml(config.name)}</strong></td>
       <td><code>${escapeHtml(config.address || '—')}</code></td>
+      <td><code>${escapeHtml(config.public_key || '—')}</code></td>
       <td><code>${escapeHtml(endpoints)}</code></td>
       <td>${escapeHtml(formatSize(config.size))}</td>
       <td>${escapeHtml(formatDate(config.modified))}</td>
@@ -263,6 +264,37 @@ function bindForms() {
       const name = $('#config-name').value.trim() || file.name.replace(/\.conf$/i, '');
       await api('/api/configs', { method: 'POST', body: { name, content } });
       event.target.reset();
+      await refresh();
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  $('#generate-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const payload = {
+      name: $('#gen-name').value.trim(),
+      address: $('#gen-address').value.trim(),
+      dns: $('#gen-dns').value.trim(),
+      peer_public_key: $('#gen-peer-public-key').value.trim(),
+      preshared_key: $('#gen-preshared-key').value.trim(),
+      endpoint: $('#gen-endpoint').value.trim(),
+      allowed_ips: $('#gen-allowed-ips').value.trim(),
+      persistent_keepalive: $('#gen-keepalive').value.trim(),
+    };
+    try {
+      setBusy(true);
+      const data = await api('/api/configs/generate', { method: 'POST', body: payload });
+      const cfg = data.config || {};
+      renderResult([{
+        router_name: `Конфиг ${cfg.name}`,
+        ok: true,
+        output: `Сохранён ${cfg.filename} (${formatSize(cfg.size || 0)}).\n`
+          + `PublicKey клиента для [Peer] на VPN-сервере: ${cfg.public_key || '—'}`,
+      }]);
+      $('#gen-name').value = '';
       await refresh();
     } catch (err) {
       showError(err.message);

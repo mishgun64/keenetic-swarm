@@ -56,12 +56,44 @@
       <div class="table-wrap">
         <table id="configs-table">
           <thead>
-            <tr><th>Имя</th><th>Адрес</th><th>Endpoint</th><th>Размер</th><th>Изменён</th><th></th></tr>
+            <tr><th>Имя</th><th>Адрес</th><th>PublicKey</th><th>Endpoint</th><th>Размер</th><th>Изменён</th><th></th></tr>
           </thead>
           <tbody></tbody>
         </table>
       </div>
       <p id="configs-empty" class="empty hidden">WireGuard-конфиги ещё не загружены.</p>
+    </section>
+
+    <section class="card">
+      <h2>Генератор WireGuard-конфига</h2>
+      <p class="hint">Создаёт новый клиентский .conf на LXC: приватный ключ генерируется случайно и остаётся на сервере, а публичный ключ клиента показывается в таблице — добавьте его в [Peer] на VPN-сервере.</p>
+      <form id="generate-form" class="grid-form">
+        <label>Имя конфига (необязательно)
+          <input id="gen-name" placeholder="иначе wg-xxxxxxxx" autocomplete="off">
+        </label>
+        <label>Address туннеля
+          <input id="gen-address" value="10.8.0.2/32" placeholder="10.8.0.2/32" required autocomplete="off">
+        </label>
+        <label>DNS (необязательно)
+          <input id="gen-dns" value="1.1.1.1" placeholder="1.1.1.1" autocomplete="off">
+        </label>
+        <label>PublicKey сервера
+          <input id="gen-peer-public-key" placeholder="base64-ключ [Peer] сервера" required autocomplete="off">
+        </label>
+        <label>PresharedKey сервера (необязательно)
+          <input id="gen-preshared-key" placeholder="если включён на сервере" autocomplete="off">
+        </label>
+        <label>Endpoint сервера
+          <input id="gen-endpoint" placeholder="vpn.example.com:51820" required autocomplete="off">
+        </label>
+        <label>AllowedIPs
+          <input id="gen-allowed-ips" value="0.0.0.0/0, ::/0" placeholder="0.0.0.0/0, ::/0" required autocomplete="off">
+        </label>
+        <label>PersistentKeepalive
+          <input id="gen-keepalive" type="number" min="0" max="65535" value="25" autocomplete="off">
+        </label>
+        <button type="submit">Сгенерировать конфиг</button>
+      </form>
     </section>
 
     <section class="card">

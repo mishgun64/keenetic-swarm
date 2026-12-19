@@ -12,6 +12,11 @@
 - **Роутеры**: добавление по IP (логин/пароль администратора Keenetic), удаление.
 - **WireGuard-конфиги** (`.conf`): загрузка, список (без приватных ключей),
   удаление; файлы хранятся в `/data/wg/` (права 0600).
+- **Генератор WireGuard-конфигов**: создаёт клиентский `.conf` (Address, DNS,
+  PublicKey/PresharedKey сервера, Endpoint, AllowedIPs, PersistentKeepalive).
+  Пара ключей Curve25519/X25519 генерируется случайно на LXC на чистом Python
+  (stdlib); приватный ключ остаётся в файле, а публичный ключ клиента
+  показывается в таблице для добавления в `[Peer]` на VPN-сервере.
 - **Добавить WireGuard-подключение**: выбранный `.conf` и (необязательно) имя
   интерфейса → `gokeenapi add-awg` на одном роутере или на всех сразу.
 - **Удалить WireGuard-подключение**: ID интерфейса (например `Wireguard0`) →
@@ -50,6 +55,7 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | POST | `/api/routers` | `{ip, name?, login, password}` |
 | DELETE | `/api/routers/<id>` | удалить роутер |
 | POST | `/api/configs` | `{name?, content}` — загрузить `.conf` |
+| POST | `/api/configs/generate` | `{name?, address, dns?, peer_public_key, preshared_key?, endpoint, allowed_ips?, persistent_keepalive?}` — сгенерировать `.conf` |
 | DELETE | `/api/configs/<name>` | удалить `.conf` |
 | GET | `/api/routers/<id>/interfaces?type=Wireguard` | список интерфейсов |
 | POST | `/api/actions/add-wg` | `{router: "all"\|<id>, config, interface_name?}` |

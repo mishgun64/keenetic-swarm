@@ -1,0 +1,36 @@
+# Keenetic Swarm — веб-интерфейс управления роутерами Keenetic через gokeenapi.
+#
+# Бинарник gokeenapi берётся из официального образа (pinned version), чтобы
+# не собирать Go-проект у себя и не зависеть от релизов на GitHub при сборке.
+# Приложение — чистый Python stdlib (без pip-зависимостей), образ собирается
+# локально на LXC (pull_policy: never в docker-compose.yml).
+
+ARG GOKEENAPI_IMAGE=noksa/gokeenapi:1.7.2
+FROM ${GOKEENAPI_IMAGE} AS gokeenapi
+
+FROM python:3.12-slim-bookworm
+
+WORKDIR /app
+
+COPY --from=gokeenapi /opt/gokeenapi/gokeenapi /usr/local/bin/gokeenapi
+RUN chmod 0755 /usr/local/bin/gokeenapi
+
+COPY app.py index.html app.js style.css ./
+
+ENV PYTHONUNBUFFERED=1 \
+    TZ=Europe/Moscow \
+    KEENETIC_UI_BIND=0.0.0.0 \
+    KEENETIC_UI_PORT=8080 \
+    KEENETIC_DATA_DIR=/data \
+    GOKEENAPI_BIN=/usr/local/bin/gokeenapi
+
+EXPOSE 8080
+
+# UID/GID совпадают с keenetic_uid/gid и владельцем data-каталога в роли.
+USER 1000:1000
+
+# /healthz не требует авторизации и не обращается к роутерам.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')" || exit 1
+
+CMD ["python3", "app.py"]

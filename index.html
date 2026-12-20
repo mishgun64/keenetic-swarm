@@ -72,9 +72,9 @@
 
           <div id="wg-generator-wrap">
             <h3 id="wg-generator-title">Генератор WireGuard-сервера</h3>
-            <p class="hint">Создаёт новый сервер с новой парой ключей. Настройки и пиры сохраняются локально и отправляются на роутер только по кнопке «Применить».</p>
+            <p class="hint">Создаёт новый сервер с новой парой ключей. Настройки и пиры сохраняются локально и отправляются на роутер только по кнопке «Применить». Существующие интерфейсы на роутере не удаляются: если указанное имя занято, будет выбран свободный WireguardN.</p>
             <form id="wg-generate-form" class="grid-form">
-              <label>Имя интерфейса (ID)
+              <label>Желаемое имя интерфейса (ID)
                 <input id="wg-gen-name" value="Wireguard0" placeholder="Wireguard0" required autocomplete="off">
               </label>
               <label>Address сервера (CIDR)

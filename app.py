@@ -594,6 +594,7 @@ def public_wg_server(server):
         "created": server.get("created", ""),
         "updated": server.get("updated", ""),
         "applied_at": server.get("applied_at", ""),
+        "applied_interface_id": server.get("applied_interface_id", ""),
         "dirty": bool(server.get("dirty", True)),
         "config_filename": f"{safe_filename(server['name'], 'wg-server')}.conf",
         "peers": [public_peer(peer) for peer in server["peers"]],
@@ -744,6 +745,8 @@ def build_wg_server(router_id, data, existing=None):
             "created": timestamp,
             "updated": timestamp,
             "applied_at": "",
+            "applied_interface_id": "",
+            "applied_peer_keys": [],
             "dirty": True,
         }
 
@@ -1293,19 +1296,49 @@ def rci_import_wireguard_config(client, conf_text, filename):
 
 #------------------------------------Применение WireGuard-сервера------------------------------------
 
+def choose_free_interface_name(requested, interfaces):
+    """Возвращает свободное имя интерфейса, не пересекающееся с занятыми."""
+    occupied = {str(name).lower() for name in interfaces}
+    if requested.lower() not in occupied:
+        return requested
+    match = re.match(r"^(.*?)(\d+)$", requested)
+    if match:
+        prefix = match.group(1)
+        number = int(match.group(2)) + 1
+        while f"{prefix}{number}".lower() in occupied:
+            number += 1
+        return f"{prefix}{number}"
+    number = 1
+    while f"{requested}{number}".lower() in occupied:
+        number += 1
+    return f"{requested}{number}"
+
+
 def apply_wg_server_to_router(router, server):
     client = RciClient(router)
-    name = server["name"]
     output = []
 
     interfaces = rci_get_interfaces(client)
-    if name in interfaces:
-        rci_delete_interface(client, name)
-        output.append(f"Удалён существующий интерфейс {name}")
-        time.sleep(0.3)
+    stored_id = server.get("applied_interface_id", "")
+    existing_id = ""
+    if stored_id and stored_id in interfaces:
+        info = interfaces.get(stored_id) or {}
+        if str(info.get("type", "")).lower() == "wireguard":
+            existing_id = stored_id
 
-    rci_create_interface(client, name)
-    output.append(f"Создан интерфейс {name}")
+    if existing_id:
+        name = existing_id
+        output.append(f"Обновляется существующий интерфейс {name} (без удаления)")
+    else:
+        name = choose_free_interface_name(server["name"], interfaces)
+        if name != server["name"]:
+            output.append(
+                f"Интерфейс {server['name']} занят — выбран свободный {name}"
+            )
+        else:
+            output.append(f"Интерфейс {name} свободен")
+        rci_create_interface(client, name)
+        output.append(f"Создан новый интерфейс {name}")
 
     iface = ipaddress.ip_interface(server["address"])
     payload = {
@@ -1332,6 +1365,18 @@ def apply_wg_server_to_router(router, server):
     output.append(
         f"Настроен сервер: {iface.ip}/{iface.network.prefixlen}, порт {server['listen_port']}"
     )
+
+    current_keys = [peer["public_key"] for peer in server.get("peers", [])]
+    previous_keys = server.get("applied_peer_keys") or []
+    for old_key in previous_keys:
+        if old_key in current_keys:
+            continue
+        client.post_rci(
+            {"interface": {name: {"wireguard": {"peer": [{"no": True, "key": old_key}]}}}},
+            tolerate=_is_missing_interface,
+            timeout=RCI_TIMEOUT,
+        )
+        output.append("Удалён пир, исключённый из настроек сервера")
 
     for peer in server.get("peers", []):
         peer_iface = ipaddress.ip_interface(peer["allowed_ip"])
@@ -1361,7 +1406,7 @@ def apply_wg_server_to_router(router, server):
     output.append("Интерфейс поднят")
 
     output.append(rci_save_config(client))
-    return "\n".join(output)
+    return name, current_keys, "\n".join(output)
 
 
 #------------------------------------Применение AmneziaWG 3.1------------------------------------
@@ -2063,9 +2108,11 @@ class Handler(BaseHTTPRequestHandler):
 
         result = {"router_id": router["id"], "router_name": router.get("name") or router["ip"],
                   "router_ip": router["ip"], "ok": False, "output": ""}
+        applied_interface_id = ""
+        applied_peer_keys = []
         with OP_LOCK:
             try:
-                output = apply_wg_server_to_router(router, server)
+                applied_interface_id, applied_peer_keys, output = apply_wg_server_to_router(router, server)
                 result["ok"] = True
                 result["output"] = output
             except RciError as exc:
@@ -2078,6 +2125,8 @@ class Handler(BaseHTTPRequestHandler):
                 current = load_wg_server(router_id)
                 if current is not None:
                     current["applied_at"] = now_iso()
+                    current["applied_interface_id"] = applied_interface_id
+                    current["applied_peer_keys"] = applied_peer_keys
                     current["dirty"] = False
                     save_wg_server(current)
         self._json(200, {"ok": result["ok"], "results": [result]})

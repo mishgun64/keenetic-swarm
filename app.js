@@ -308,7 +308,10 @@ function renderWgTab() {
   }
 
   $('#wg-public-key').textContent = server.public_key;
-  $('#wg-meta').textContent = `Address: ${server.address}, порт: ${server.listen_port}, пиров: ${server.peers.length}, Endpoint: ${server.endpoint}, обновлён: ${formatDate(server.updated)}`;
+  const interfaceLabel = server.applied_interface_id
+    ? `интерфейс на роутере: ${server.applied_interface_id}`
+    : 'на роутере ещё не применён';
+  $('#wg-meta').textContent = `Address: ${server.address}, порт: ${server.listen_port}, пиров: ${server.peers.length}, Endpoint: ${server.endpoint}, ${interfaceLabel}, обновлён: ${formatDate(server.updated)}`;
   $('#wg-edit-name').value = server.name;
   $('#wg-edit-address').value = server.address;
   $('#wg-edit-port').value = server.listen_port;

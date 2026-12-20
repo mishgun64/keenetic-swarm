@@ -31,7 +31,7 @@ KEENETIC_UI_PASSWORD.
   POST   /api/routers/<id>/wg-servers/generate  создать сервер генератором
   GET    /api/routers/<id>/wg-servers/<sid>  один сервер
   POST   /api/routers/<id>/wg-servers/<sid>/settings  сохранить настройки сервера (локально)
-  DELETE /api/routers/<id>/wg-servers/<sid>  удалить локальные настройки сервера
+  DELETE /api/routers/<id>/wg-servers/<sid>  удалить сервер и его интерфейс на роутере
   POST   /api/routers/<id>/wg-servers/<sid>/peers   добавить пира
   DELETE /api/routers/<id>/wg-servers/<sid>/peers/<pid>
   GET    /api/routers/<id>/wg-servers/<sid>/peers/<pid>/config  скачать .conf пира
@@ -74,7 +74,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
-APP_VERSION = "2.2.2"
+APP_VERSION = "2.2.3"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_SERVERS_DIR = DATA_DIR / "wg-servers"
@@ -1455,6 +1455,38 @@ def find_wg_server_network_conflict(servers, address, skip_server_id=None):
     return None
 
 
+def find_wg_server_interface(interfaces, server):
+    stored_id = server.get("applied_interface_id", "")
+    if stored_id and stored_id in interfaces:
+        info = interfaces.get(stored_id) or {}
+        if str(info.get("type", "")).lower() == "wireguard":
+            return stored_id
+    display_name = str(server.get("display_name") or server.get("name") or "").strip()
+    if not display_name:
+        return ""
+    descriptions = {display_name, f"WireGuard server {display_name}"}
+    for iface_id, info in interfaces.items():
+        if not isinstance(info, dict):
+            continue
+        if str(info.get("type", "")).lower() != "wireguard":
+            continue
+        if str(info.get("description", "")).strip() in descriptions:
+            return iface_id
+    return ""
+
+
+def delete_wg_server_from_router(router, server):
+    client = RciClient(router)
+    interfaces = rci_get_interfaces(client)
+    name = find_wg_server_interface(interfaces, server)
+    if not name:
+        return False, "Интерфейс сервера на роутере не найден — удалены только локальные настройки."
+    rci_delete_interface(client, name)
+    output = [f"Интерфейс {name} удалён с роутера"]
+    output.append(rci_save_config(client))
+    return True, "\n".join(output)
+
+
 def apply_wg_server_to_router(router, server):
     client = RciClient(router)
     output = []
@@ -2263,7 +2295,30 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"server": public_wg_server(server)})
 
     def _delete_wg_server(self, router_id, server_id):
-        require_router(router_id)
+        router = require_router(router_id)
+        with STATE_LOCK:
+            servers = load_wg_servers(router_id)
+            target = find_wg_server(servers, server_id)
+        if target is None:
+            raise ApiError(404, "WireGuard-сервер не найден")
+
+        with OP_LOCK:
+            try:
+                router_deleted, output = delete_wg_server_from_router(router, target)
+            except RciError as exc:
+                raise ApiError(
+                    502,
+                    f"Не удалось удалить интерфейс сервера на роутере: {exc}. "
+                    "Локальные настройки сервера сохранены.",
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.exception("Ошибка удаления WireGuard-интерфейса на %s", router["ip"])
+                raise ApiError(
+                    502,
+                    f"Не удалось удалить интерфейс сервера на роутере: {exc}. "
+                    "Локальные настройки сервера сохранены.",
+                )
+
         with STATE_LOCK:
             servers = load_wg_servers(router_id)
             remaining = [item for item in servers if item.get("id") != server_id]
@@ -2271,11 +2326,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "WireGuard-сервер не найден")
             save_wg_servers(router_id, remaining)
         log.info(
-            "Удалены локальные настройки WireGuard-сервера %s роутера %s",
+            "Удалён WireGuard-сервер %s (интерфейс на роутере удалён: %s) роутера %s",
             server_id,
+            router_deleted,
             router_id,
         )
-        self._json(200, {"ok": True})
+        self._json(200, {
+            "ok": True,
+            "router_deleted": router_deleted,
+            "output": output,
+        })
 
     def _add_wg_peer(self, router_id, server_id):
         require_router(router_id)

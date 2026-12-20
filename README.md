@@ -25,6 +25,9 @@ pip-зависимостей (только stdlib), упакованный в Do
     адрес, пиры, NAT, up) отправляется на выбранный роутер. До нажатия
     «Применить» изменения хранятся только локально и помечаются как
     неприменённые;
+  - при удалении сервера в приложении его интерфейс удаляется и с роутера
+    (если роутер недоступен, локальный сервер не удаляется, чтобы не
+    оставить «осиротевший» интерфейс);
   - существующие интерфейсы на роутере не удаляются: при первом
     применении сервера проверяется список интерфейсов и выбирается
     свободное имя (`WireguardN`), а при повторном применении обновляется
@@ -102,7 +105,7 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | POST | `/api/routers/<id>/wg-servers/generate` | создать сервер генератором `{display_name, address, listen_port, endpoint, dns?, allowed_ips?}` |
 | GET | `/api/routers/<id>/wg-servers/<sid>` | получить сервер |
 | POST | `/api/routers/<id>/wg-servers/<sid>/settings` | сохранить настройки сервера локально, включая `display_name` |
-| DELETE | `/api/routers/<id>/wg-servers/<sid>` | удалить локальные настройки сервера |
+| DELETE | `/api/routers/<id>/wg-servers/<sid>` | удалить сервер и его интерфейс на роутере |
 | POST | `/api/routers/<id>/wg-servers/<sid>/peers` | добавить пира `{name, allowed_ip?, persistent_keepalive?, use_preshared_key?}` |
 | DELETE | `/api/routers/<id>/wg-servers/<sid>/peers/<pid>` | удалить пира |
 | GET | `/api/routers/<id>/wg-servers/<sid>/peers/<pid>/config` | скачать `.conf` пира |

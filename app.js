@@ -1102,10 +1102,10 @@ function bindForms() {
     const routerId = state.selectedWgRouter;
     const server = selectedWgServer();
     if (!routerId || !server) return;
-    if (!confirm(`Удалить локальные настройки WireGuard-сервера «${server.display_name}» для роутера ${routerName(routerId)}? Интерфейс на самом роутере при этом не удаляется.`)) return;
+    if (!confirm(`Удалить WireGuard-сервер «${server.display_name}» для роутера ${routerName(routerId)} и его интерфейс на роутере?`)) return;
     try {
       setBusy(true);
-      await api(
+      const data = await api(
         `/api/routers/${encodeURIComponent(routerId)}/wg-servers/${encodeURIComponent(server.id)}`,
         { method: 'DELETE' },
       );
@@ -1113,6 +1113,11 @@ function bindForms() {
       state.wgGeneratorOpen = false;
       state.currentWgServer = null;
       await refresh();
+      renderResult([{
+        router_name: `Сервер «${server.display_name}» (${routerName(routerId)})`,
+        ok: true,
+        output: data.output || 'Сервер удалён.',
+      }]);
     } catch (err) {
       showError(err.message);
     } finally {

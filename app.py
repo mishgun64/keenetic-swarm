@@ -71,6 +71,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
+APP_VERSION = "2.1.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_SERVERS_DIR = DATA_DIR / "wg-servers"
@@ -1866,6 +1867,7 @@ class Handler(BaseHTTPRequestHandler):
         headers = {"Cache-Control": "no-cache"}
         if content_type.startswith("text/html"):
             headers["Content-Security-Policy"] = HTML_CSP
+            body = body.replace(b"{{VERSION}}", APP_VERSION.encode("ascii"))
         self._send(200, body, content_type, headers)
 
     #------------------------------------Состояние------------------------------------
@@ -1882,6 +1884,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(
             200,
             {
+                "version": APP_VERSION,
                 "routers": [public_router(r) for r in routers],
                 "configs": [],
                 "wg_servers": wg_servers,

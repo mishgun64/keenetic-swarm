@@ -857,6 +857,9 @@ function renderGroups() {
 
 async function refresh() {
   const data = await api('/api/state');
+  if (data.version) {
+    $('#app-version').textContent = `v${data.version}`;
+  }
   state.routers = data.routers || [];
   state.wgServers = data.wg_servers || {};
   state.amneziaServers = data.amnezia_servers || [];

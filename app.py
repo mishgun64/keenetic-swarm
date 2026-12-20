@@ -1643,16 +1643,41 @@ def apply_amnezia_to_router(router, server, assignment):
     client = RciClient(router)
     output = []
     interfaces = rci_get_interfaces(client)
-    to_delete = set()
+    matching = set()
     stored_iface = assignment.get("interface_id", "")
-    if stored_iface:
-        to_delete.add(stored_iface)
+    if stored_iface and stored_iface in interfaces:
+        info = interfaces.get(stored_iface) or {}
+        if str(info.get("type", "")).lower() == "wireguard":
+            matching.add(stored_iface)
     for interface_id, info in interfaces.items():
         info_type = str(info.get("type", "")).lower()
         if info_type != "wireguard":
             continue
         if info.get("description") == server["name"] or interface_id == server["name"]:
-            to_delete.add(interface_id)
+            matching.add(interface_id)
+
+    same_config = (
+        bool(stored_iface)
+        and stored_iface in matching
+        and bool(assignment.get("uploaded_at"))
+        and assignment.get("applied_config_uploaded_at") == assignment.get("uploaded_at")
+    )
+    if same_config:
+        client.post_rci(
+            {"interface": {stored_iface: {"ip": {"global": {"auto": True}}}}},
+            timeout=RCI_TIMEOUT,
+        )
+        client.post_rci(
+            {"interface": {stored_iface: {"up": True}}},
+            timeout=RCI_TIMEOUT,
+        )
+        output.append(f"Существующий интерфейс {stored_iface} активирован без пересоздания")
+        output.append(rci_save_config(client))
+        return stored_iface, "\n".join(output)
+
+    to_delete = set(matching)
+    if stored_iface:
+        to_delete.add(stored_iface)
     for interface_id in sorted(to_delete):
         rci_delete_interface(client, interface_id)
         output.append(f"Удалён прежний интерфейс {interface_id}")
@@ -1698,6 +1723,36 @@ def apply_amnezia_to_router(router, server, assignment):
     output.append("Интерфейс поднят")
     output.append(rci_save_config(client))
     return created, "\n".join(output)
+
+
+def deactivate_amnezia_on_router(router, server, assignment):
+    client = RciClient(router)
+    interfaces = rci_get_interfaces(client)
+    to_deactivate = set()
+    stored_iface = assignment.get("interface_id", "")
+    if stored_iface and stored_iface in interfaces:
+        info = interfaces.get(stored_iface) or {}
+        if str(info.get("type", "")).lower() == "wireguard":
+            to_deactivate.add(stored_iface)
+    for interface_id, info in interfaces.items():
+        info_type = str(info.get("type", "")).lower()
+        if info_type == "wireguard" and (
+            info.get("description") == server["name"] or interface_id == server["name"]
+        ):
+            to_deactivate.add(interface_id)
+    if not to_deactivate:
+        return "Интерфейс подключения на роутере не найден — деактивировать нечего."
+    output = []
+    for interface_id in sorted(to_deactivate):
+        client.post_rci(
+            {"interface": {interface_id: {"up": False}}},
+            timeout=RCI_TIMEOUT,
+        )
+        output.append(
+            f"Интерфейс {interface_id} деактивирован (up=false), подключение сохранено на роутере"
+        )
+    output.append(rci_save_config(client))
+    return "\n".join(output)
 
 
 def disable_amnezia_on_router(router, server, assignment):
@@ -2509,7 +2564,9 @@ class Handler(BaseHTTPRequestHandler):
             name = server["name"]
 
         results = []
-        if was_enabled:
+        if was_enabled or any(
+            isinstance(a, dict) and a.get("interface_id") for a in assignments.values()
+        ):
             with OP_LOCK:
                 for router_id, assignment in assignments.items():
                     router = routers_by_id.get(router_id)
@@ -2577,7 +2634,8 @@ class Handler(BaseHTTPRequestHandler):
             name = server["name"]
 
         results = []
-        if enabled and router is not None:
+        has_interface = bool((assignment or {}).get("interface_id"))
+        if (enabled or has_interface) and router is not None:
             with OP_LOCK:
                 result = {
                     "router_id": router["id"],
@@ -2675,6 +2733,7 @@ class Handler(BaseHTTPRequestHandler):
                             if assignment2 is not None:
                                 assignment2["interface_id"] = interface_id
                                 assignment2["applied_at"] = now_iso()
+                                assignment2["applied_config_uploaded_at"] = assignment2.get("uploaded_at", "")
                                 save_amnezia(store2)
                 except Exception as exc:  # noqa: BLE001
                     result["output"] = str(exc)
@@ -2710,7 +2769,6 @@ class Handler(BaseHTTPRequestHandler):
 
         results = []
         applied_ids = []
-        disabled_ids = []
         with OP_LOCK:
             for router_id, assignment in assignments.items():
                 router = routers_by_id.get(router_id)
@@ -2742,9 +2800,8 @@ class Handler(BaseHTTPRequestHandler):
                         result["output"] = str(exc)
                 else:
                     try:
-                        result["output"] = disable_amnezia_on_router(router, server, assignment)
+                        result["output"] = deactivate_amnezia_on_router(router, server, assignment)
                         result["ok"] = True
-                        disabled_ids.append(router_id)
                     except Exception as exc:  # noqa: BLE001
                         result["output"] = str(exc)
                 results.append(result)
@@ -2761,7 +2818,14 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     try:
                         client = RciClient(router)
-                        rci_delete_interface(client, interface_id)
+                        previous_iface = str((assignments.get(router_id) or {}).get("interface_id") or "")
+                        if interface_id and interface_id == previous_iface:
+                            client.post_rci(
+                                {"interface": {interface_id: {"up": False}}},
+                                timeout=RCI_TIMEOUT,
+                            )
+                        else:
+                            rci_delete_interface(client, interface_id)
                         rci_save_config(client)
                     except Exception:  # noqa: BLE001
                         log.exception("Не удалось откатить интерфейс %s на %s", interface_id, router["ip"])
@@ -2775,12 +2839,7 @@ class Handler(BaseHTTPRequestHandler):
                     if assignment is not None and enabled and all_ok:
                         assignment["interface_id"] = interface_id
                         assignment["applied_at"] = now_iso()
-                if not enabled and all_ok:
-                    for router_id in disabled_ids:
-                        assignment = (server.get("routers") or {}).get(router_id)
-                        if assignment is not None:
-                            assignment["interface_id"] = ""
-                            assignment["applied_at"] = ""
+                        assignment["applied_config_uploaded_at"] = assignment.get("uploaded_at", "")
                 if enabled:
                     server["enabled"] = all_ok
                 else:

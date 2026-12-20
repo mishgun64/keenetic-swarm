@@ -581,13 +581,13 @@ function renderAmnezia() {
 
     const toggleLabel = document.createElement('label');
     toggleLabel.className = 'switch';
-    toggleLabel.title = server.enabled ? 'Выключить подключение на роутерах' : 'Включить подключение на роутерах';
+    toggleLabel.title = server.enabled ? 'Деактивировать подключение на роутерах' : 'Активировать подключение на роутерах';
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.checked = server.enabled;
     toggle.addEventListener('change', async () => {
       const next = toggle.checked;
-      const actionText = next ? 'включить' : 'выключить';
+      const actionText = next ? 'включить' : 'деактивировать';
       if (!confirm(`Вы точно хотите ${actionText} подключение AmneziaWG «${server.name}» на назначенных роутерах?`)) {
         toggle.checked = !next;
         return;
@@ -661,7 +661,7 @@ function renderAmnezia() {
           : '<span class="badge warn">не загружен</span>'}</td>
         <td><input type="file" accept=".conf,text/plain"></td>
         <td>${assignment.interface_id
-          ? `<code>${escapeHtml(assignment.interface_id)}</code><br><span class="hint">${escapeHtml(formatDate(assignment.applied_at))}</span>`
+          ? `<code>${escapeHtml(assignment.interface_id)}</code><br><span class="hint">${escapeHtml(formatDate(assignment.applied_at))}${server.enabled ? '' : ' · деактивирован'}</span>`
           : '—'}</td>
         <td class="actions"></td>`;
 

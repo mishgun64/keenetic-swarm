@@ -14,7 +14,10 @@
     включения/выключения подключения на назначенных роутерах;
   * группы роутеров с общими настройками: отключение IPv6 на всех
     интерфейсах, игнорирование DNS-серверов провайдера, замена всех DoH-
-    серверов на выбранные (Google / Cloudflare / Quad9).
+    серверов на выбранные (Google / Cloudflare / Quad9);
+  * общие списки доменов (по умолчанию из GitHub) и DNS-маршруты через
+    интерфейс AmneziaWG: для каждого роутера можно включить или отключить
+    маршрут списка, применение выполняется по кнопке.
 
 Все операции с роутерами выполняются через локальный HTTP RCI API Keenetic
 (аутентификация challenge/response). Приложение слушает HTTP (за nftables/PVE
@@ -43,6 +46,10 @@ KEENETIC_UI_PASSWORD.
   DELETE /api/amnezia/servers/<sid>/routers/<rid>
   POST   /api/amnezia/servers/<sid>/routers/<rid>/config  загрузить .conf (файл или текст)
   POST   /api/amnezia/servers/<sid>/toggle   включить/выключить на роутерах
+  POST   /api/amnezia/servers/<sid>/routers/<rid>/domain-lists   выбор списков роутера
+  POST   /api/amnezia/servers/<sid>/routers/<rid>/domain-routes  применить DNS-маршруты
+  GET    /api/domain-lists                   общие списки доменов
+  POST   /api/domain-lists                   добавить/изменить/удалить/восстановить списки
   POST   /api/groups                         создать группу
   POST   /api/groups/<gid>                   обновить группу
   DELETE /api/groups/<gid>                   удалить группу
@@ -74,7 +81,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
-APP_VERSION = "2.2.3"
+APP_VERSION = "2.3.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_SERVERS_DIR = DATA_DIR / "wg-servers"
@@ -83,6 +90,7 @@ AMNEZIA_CONFIGS_DIR = AMNEZIA_DIR / "configs"
 AMNEZIA_SERVERS_FILE = AMNEZIA_DIR / "servers.json"
 GROUPS_FILE = DATA_DIR / "groups.json"
 ROUTERS_FILE = DATA_DIR / "routers.json"
+DOMAIN_LISTS_FILE = DATA_DIR / "domain-lists.json"
 
 UI_USER = os.environ.get("KEENETIC_UI_USER", "")
 UI_PASSWORD = os.environ.get("KEENETIC_UI_PASSWORD", "")
@@ -103,6 +111,20 @@ DOH_SERVERS = [
     {"url": "https://dns.quad9.net/dns-query", "label": "Quad9"},
 ]
 DOH_URLS = [item["url"] for item in DOH_SERVERS]
+
+DOMAIN_LISTS_SOURCE_URL = (
+    "https://api.github.com/repos/mishgun64/keenetic-entware-tools/"
+    "contents/domain-lists?ref=main"
+)
+DOMAIN_LISTS_PAGE_URL = (
+    "https://github.com/mishgun64/keenetic-entware-tools/tree/main/domain-lists"
+)
+MAX_DOMAIN_LIST_ENTRIES = 50000
+
+IPV4_ENTRY_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$")
+IPV6_ENTRY_RE = re.compile(r"^[0-9a-f]*:[0-9a-f:\.]*(/\d{1,3})?$")
+DOMAIN_ENTRY_RE = re.compile(r"^[a-z0-9]([a-z0-9\-\.]*[a-z0-9])?$")
+DOMAIN_LIST_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 # Операции с роутерами (сеть) — строго по одной.
 OP_LOCK = threading.Lock()
@@ -165,6 +187,16 @@ def ensure_dirs():
         save_amnezia({"servers": []})
     if not GROUPS_FILE.exists():
         save_groups({"groups": []})
+    if not DOMAIN_LISTS_FILE.exists():
+        try:
+            restore_default_domain_lists()
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "Не удалось загрузить списки доменов по умолчанию из %s: %s",
+                DOMAIN_LISTS_SOURCE_URL,
+                exc,
+            )
+            save_domain_lists({"lists": [], "defaults_loaded_at": "", "source": DOMAIN_LISTS_PAGE_URL})
 
 
 def atomic_write_text(path, text, mode=0o600):
@@ -864,6 +896,212 @@ def add_peer_to_server(server, data):
     return peer
 
 
+#------------------------------------Списки доменов------------------------------------
+
+def normalize_domain_entries(value):
+    """Нормализует домены/адреса/подсети (по одной записи на строку или список)."""
+    if isinstance(value, str):
+        raw_lines = value.splitlines()
+    elif isinstance(value, list):
+        raw_lines = [str(item) for item in value]
+    else:
+        raise ApiError(400, "Список доменов должен быть строкой или массивом")
+    entries = []
+    seen = set()
+    for raw_line in raw_lines:
+        line = str(raw_line).split("#", 1)[0].strip().lower()
+        if not line:
+            continue
+        token = line.split()[-1]
+        token = re.sub(r"^\*\.", "", token).rstrip(".")
+        if not (
+            IPV4_ENTRY_RE.match(token)
+            or IPV6_ENTRY_RE.match(token)
+            or DOMAIN_ENTRY_RE.match(token)
+        ):
+            continue
+        if token in seen:
+            continue
+        seen.add(token)
+        entries.append(token)
+        if len(entries) > MAX_DOMAIN_LIST_ENTRIES:
+            raise ApiError(
+                400,
+                f"В одном списке не может быть больше {MAX_DOMAIN_LIST_ENTRIES} записей",
+            )
+    return entries
+
+
+def domain_list_slug(value, fallback_prefix="list"):
+    base = str(value or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", base).strip("-")[:48]
+    if not slug:
+        slug = f"{fallback_prefix}-{uuid.uuid4().hex[:8]}"
+    return slug
+
+
+def load_domain_lists():
+    data = load_json_file(
+        DOMAIN_LISTS_FILE,
+        {"lists": [], "defaults_loaded_at": "", "source": DOMAIN_LISTS_PAGE_URL},
+    )
+    if not isinstance(data, dict):
+        data = {}
+    raw_lists = data.get("lists")
+    lists = []
+    if isinstance(raw_lists, list):
+        for item in raw_lists:
+            if not isinstance(item, dict):
+                continue
+            list_id = str(item.get("id") or "").strip()
+            name = str(item.get("name") or "").strip()
+            if not list_id or not name:
+                continue
+            try:
+                domains = normalize_domain_entries(item.get("domains") or [])
+            except ApiError:
+                domains = []
+            lists.append(
+                {
+                    "id": list_id,
+                    "name": name,
+                    "description": str(item.get("description") or name).strip(),
+                    "domains": domains,
+                    "is_default": bool(item.get("is_default", False)),
+                    "source_file": str(item.get("source_file") or ""),
+                    "updated": str(item.get("updated") or ""),
+                }
+            )
+    return {
+        "lists": lists,
+        "defaults_loaded_at": str(data.get("defaults_loaded_at") or ""),
+        "source": str(data.get("source") or DOMAIN_LISTS_PAGE_URL),
+    }
+
+
+def save_domain_lists(data):
+    atomic_write_json(DOMAIN_LISTS_FILE, data, mode=0o600)
+
+
+def public_domain_list(item):
+    domains = list(item.get("domains") or [])
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "description": item.get("description") or item["name"],
+        "domains": domains,
+        "count": len(domains),
+        "is_default": bool(item.get("is_default", False)),
+        "source_file": item.get("source_file", ""),
+        "updated": item.get("updated", ""),
+    }
+
+
+def find_domain_list(lists, list_id):
+    for item in lists:
+        if item.get("id") == list_id:
+            return item
+    return None
+
+
+def normalize_selected_domain_list_ids(value, lists):
+    if not isinstance(value, list):
+        raise ApiError(400, "list_ids должен быть списком")
+    valid_ids = {item["id"] for item in lists}
+    selected = []
+    for raw in value:
+        if not isinstance(raw, str) or raw not in valid_ids:
+            raise ApiError(400, f"Список доменов не найден: {raw}")
+        if raw not in selected:
+            selected.append(raw)
+    return selected
+
+
+def _flatten_github_listing(value):
+    if isinstance(value, list):
+        for item in value:
+            yield from _flatten_github_listing(item)
+    else:
+        yield value
+
+
+def fetch_default_domain_lists():
+    """Скачивает списки *.txt из папки domain-lists репозитория GitHub."""
+    headers = {
+        "User-Agent": "keenetic-swarm",
+        "Accept": "application/vnd.github+json",
+    }
+    request = urllib.request.Request(DOMAIN_LISTS_SOURCE_URL, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            listing = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise ApiError(502, f"Не удалось получить список файлов из GitHub: {exc}")
+    files = [
+        item
+        for item in _flatten_github_listing(listing)
+        if isinstance(item, dict)
+        and item.get("type") == "file"
+        and str(item.get("name") or "").lower().endswith(".txt")
+    ]
+    if not files:
+        raise ApiError(502, "В папке domain-lists на GitHub не найдено файлов .txt")
+    files.sort(key=lambda item: str(item.get("name") or "").lower())
+    result = []
+    used_ids = set()
+    for entry in files:
+        filename = str(entry.get("name") or "")
+        base_name = filename[:-4]
+        description = re.sub(r"_ipv[46]$", "", base_name)
+        download_url = entry.get("download_url")
+        if not download_url:
+            download_url = (
+                "https://raw.githubusercontent.com/mishgun64/keenetic-entware-tools/"
+                f"main/domain-lists/{quote(filename)}"
+            )
+        file_request = urllib.request.Request(download_url, headers=headers)
+        try:
+            with urllib.request.urlopen(file_request, timeout=20) as response:
+                text = response.read().decode("utf-8-sig", errors="replace")
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise ApiError(502, f"Не удалось скачать {filename} из GitHub: {exc}")
+        domains = normalize_domain_entries(text)
+        if not domains:
+            continue
+        list_id = domain_list_slug(base_name, "default")
+        candidate = list_id
+        suffix = 2
+        while candidate in used_ids:
+            candidate = f"{list_id}-{suffix}"
+            suffix += 1
+        used_ids.add(candidate)
+        result.append(
+            {
+                "id": candidate,
+                "name": base_name,
+                "description": description,
+                "domains": domains,
+                "is_default": True,
+                "source_file": filename,
+                "updated": now_iso(),
+            }
+        )
+    if not result:
+        raise ApiError(502, "Списки доменов на GitHub оказались пустыми")
+    return result
+
+
+def restore_default_domain_lists():
+    lists = fetch_default_domain_lists()
+    store = {
+        "lists": lists,
+        "defaults_loaded_at": now_iso(),
+        "source": DOMAIN_LISTS_PAGE_URL,
+    }
+    save_domain_lists(store)
+    return store
+
+
 #------------------------------------AmneziaWG 3.1 (удалённые серверы)------------------------------------
 
 def load_amnezia():
@@ -902,20 +1140,78 @@ def find_amnezia_server(data, server_id):
     return None
 
 
-def public_amnezia_server(server):
+def new_amnezia_assignment():
+    return {
+        "interface_id": "",
+        "config_filename": "",
+        "uploaded_at": "",
+        "applied_at": "",
+        "excluded_domain_lists": [],
+        "domain_routes_applied_at": "",
+        "domain_routes_applied_signature": "",
+    }
+
+
+def amnezia_selected_domain_lists(all_lists, assignment):
+    excluded = {
+        str(item)
+        for item in ((assignment or {}).get("excluded_domain_lists") or [])
+        if isinstance(item, str)
+    }
+    return [
+        item
+        for item in all_lists
+        if item.get("id") not in excluded and item.get("domains")
+    ]
+
+
+def domain_routes_signature(interface_id, selected_lists):
+    payload = {
+        "interface": str(interface_id or ""),
+        "lists": sorted(
+            (
+                {
+                    "id": item.get("id", ""),
+                    "description": item.get("description") or item.get("name") or "",
+                    "domains": list(item.get("domains") or []),
+                }
+                for item in selected_lists
+            ),
+            key=lambda item: item["id"],
+        ),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def public_amnezia_server(server, domain_lists=None):
+    if domain_lists is None:
+        domain_lists = load_domain_lists()["lists"]
     routers = []
     for router_id, info in (server.get("routers") or {}).items():
         if not isinstance(info, dict):
             info = {}
         conf_path = amnezia_conf_path(server["id"], router_id)
+        excluded = [
+            str(item)
+            for item in (info.get("excluded_domain_lists") or [])
+            if isinstance(item, str)
+        ]
+        interface_id = info.get("interface_id", "")
+        selected = amnezia_selected_domain_lists(domain_lists, info)
+        signature = domain_routes_signature(interface_id, selected)
+        applied_signature = str(info.get("domain_routes_applied_signature") or "")
         routers.append(
             {
                 "router_id": router_id,
                 "config_uploaded": conf_path.is_file(),
                 "config_filename": info.get("config_filename", ""),
                 "uploaded_at": info.get("uploaded_at", ""),
-                "interface_id": info.get("interface_id", ""),
+                "interface_id": interface_id,
                 "applied_at": info.get("applied_at", ""),
+                "excluded_domain_lists": excluded,
+                "domain_routes_applied_at": info.get("domain_routes_applied_at", ""),
+                "domain_routes_dirty": applied_signature != signature,
             }
         )
     return {
@@ -1771,11 +2067,324 @@ def disable_amnezia_on_router(router, server, assignment):
     if not to_delete:
         return ""
     output = []
+    deleted = []
     for interface_id in sorted(to_delete):
         rci_delete_interface(client, interface_id)
+        deleted.append(interface_id)
         output.append(f"Удалён интерфейс {interface_id}")
+    try:
+        cleanup_output = cleanup_domain_routes_for_interfaces(client, deleted)
+        if cleanup_output:
+            output.append(cleanup_output)
+    except Exception as exc:  # noqa: BLE001
+        output.append(f"Предупреждение: не удалось очистить маршруты DNS списков ({exc})")
     output.append(rci_save_config(client))
     return "\n".join(output)
+
+
+#------------------------------------Маршруты DNS по спискам доменов------------------------------------
+
+DOMAIN_GROUP_NAME_RE = re.compile(r"^domain-list\d+$")
+
+
+def get_running_config_lines(client):
+    cfg = client.get_json("/rci/show/running-config")
+    message = cfg.get("message") if isinstance(cfg, dict) else None
+    if isinstance(message, list):
+        return [str(line) for line in message]
+    if isinstance(message, str):
+        return message.splitlines()
+    return []
+
+
+def parse_dns_proxy_routes(lines):
+    routes = []
+    in_block = False
+    last = None
+    for raw_line in lines:
+        line = str(raw_line)
+        if not line:
+            continue
+        if not line[0].isspace():
+            in_block = line.strip() == "dns-proxy"
+            last = None
+            continue
+        if not in_block:
+            continue
+        text = line.strip()
+        if text == "!":
+            continue
+        match = re.match(r"^route\s+object-group\s+(\S+)", text)
+        if match:
+            iface_match = re.match(
+                r"^route\s+object-group\s+\S+\s+(\S+)", text
+            )
+            last = {
+                "group": match.group(1),
+                "cmd": text,
+                "iface": iface_match.group(1) if iface_match else "",
+                "disabled": False,
+            }
+            routes.append(last)
+        elif text == "route disable" and last is not None:
+            last["disabled"] = True
+            last = None
+        else:
+            last = None
+    return routes
+
+
+def get_group_routes(client):
+    return parse_dns_proxy_routes(get_running_config_lines(client))
+
+
+def get_domain_list_groups(client):
+    names = []
+    for raw_line in get_running_config_lines(client):
+        match = re.match(r"^\s*object-group\s+fqdn\s+(\S+)", str(raw_line))
+        if match and DOMAIN_GROUP_NAME_RE.match(match.group(1)):
+            names.append(match.group(1))
+    return sorted(set(names))
+
+
+def rci_send_quiet(client, commands):
+    try:
+        _, errors = client.parse(commands)
+        return errors
+    except RciError as exc:
+        return [str(exc)]
+
+
+def remove_group_routes(client, group):
+    current = [r for r in get_group_routes(client) if r["group"] == group]
+    if not current:
+        return True
+    forms = []
+    for route in current:
+        forms.append(f"no {route['cmd']}")
+        if route.get("iface"):
+            forms.append(f"no route object-group {group} {route['iface']}")
+            forms.append(f"no route object-group {group} {route['iface']} auto")
+    forms.append(f"no route object-group {group}")
+    forms = list(dict.fromkeys(forms))
+    variants = []
+    for form in forms:
+        variants.append(["dns-proxy", form, "exit"])
+        variants.append([f"dns-proxy {form}"])
+        variants.append([form])
+    for variant in variants:
+        rci_send_quiet(client, variant)
+        if not any(r["group"] == group for r in get_group_routes(client)):
+            return True
+    return False
+
+
+def rebuild_dns_proxy_without(client, drop_groups):
+    keep = []
+    in_block = False
+    drop_next = False
+    for raw_line in get_running_config_lines(client):
+        line = str(raw_line)
+        if not line:
+            continue
+        if not line[0].isspace():
+            in_block = line.strip() == "dns-proxy"
+            drop_next = False
+            continue
+        if not in_block:
+            continue
+        text = line.strip()
+        if text == "!":
+            continue
+        match = re.match(r"^route\s+object-group\s+(\S+)", text)
+        if match and match.group(1) in drop_groups:
+            drop_next = True
+            continue
+        if drop_next and text == "route disable":
+            drop_next = False
+            continue
+        drop_next = False
+        keep.append(text)
+    rci_send_quiet(client, ["no dns-proxy"])
+    if keep:
+        rci_send_quiet(client, ["dns-proxy"] + keep + ["exit"])
+
+
+def reset_domain_list_groups(client):
+    groups = get_domain_list_groups(client)
+    stale = [
+        r for r in get_group_routes(client) if DOMAIN_GROUP_NAME_RE.match(r["group"])
+    ]
+    if not groups and not stale:
+        return ""
+    output = []
+    if groups:
+        output.append(
+            "Удалены старые группы доменов: " + ", ".join(groups)
+        )
+        rci_send_quiet(client, [f"no object-group fqdn {name}" for name in groups])
+        left = get_domain_list_groups(client)
+        if left:
+            failed = False
+            for name in left:
+                if not remove_group_routes(client, name):
+                    failed = True
+                    break
+            if not failed:
+                rci_send_quiet(
+                    client, [f"no object-group fqdn {name}" for name in left]
+                )
+    stale = [
+        r for r in get_group_routes(client) if DOMAIN_GROUP_NAME_RE.match(r["group"])
+    ]
+    if stale:
+        drop_groups = sorted({route["group"] for route in stale})
+        output.append(
+            "Пересобрана секция dns-proxy без старых маршрутов: "
+            + ", ".join(drop_groups)
+        )
+        rebuild_dns_proxy_without(client, set(drop_groups))
+        stale = [
+            r for r in get_group_routes(client) if DOMAIN_GROUP_NAME_RE.match(r["group"])
+        ]
+        if stale:
+            raise RciError(
+                "Не удалось удалить маршруты DNS старых списков: "
+                + ", ".join(sorted({r["group"] for r in stale}))
+            )
+    left = get_domain_list_groups(client)
+    if left:
+        rci_send_quiet(client, [f"no object-group fqdn {name}" for name in left])
+        left = get_domain_list_groups(client)
+    if left:
+        raise RciError(
+            "Не удалось удалить старые группы доменов: " + ", ".join(left)
+        )
+    return "\n".join(output)
+
+
+def create_domain_object_group(client, group_name, description, domains):
+    clean_description = re.sub(r"\s+", " ", str(description or "")).strip()[:120]
+    for start in range(0, len(domains), 80):
+        chunk = domains[start:start + 80]
+        commands = [f"object-group fqdn {group_name}"]
+        if start == 0 and clean_description:
+            commands.append(f"description {clean_description}")
+        commands.extend(f"include {entry}" for entry in chunk)
+        commands.append("exit")
+        _, errors = client.parse(commands)
+        if errors:
+            raise RciError(
+                f"Не удалось создать группу {group_name}: " + "; ".join(errors)
+            )
+
+
+def set_domain_group_route(client, group_name, interface_id):
+    want = f"route object-group {group_name} {interface_id} auto"
+    current = [r for r in get_group_routes(client) if r["group"] == group_name]
+    if len(current) == 1 and current[0]["cmd"] == want and not current[0]["disabled"]:
+        return
+    if current:
+        remove_group_routes(client, group_name)
+    variants = [
+        ["dns-proxy", want, "exit"],
+        [f"dns-proxy {want}"],
+        [want],
+    ]
+    last_current = []
+    for variant in variants:
+        rci_send_quiet(client, variant)
+        last_current = [
+            r for r in get_group_routes(client) if r["group"] == group_name
+        ]
+        if (
+            len(last_current) == 1
+            and last_current[0]["cmd"] == want
+            and not last_current[0]["disabled"]
+        ):
+            return
+    raise RciError(
+        f"Не удалось создать маршрут DNS {group_name} через {interface_id}"
+    )
+
+
+def find_amnezia_interface(client, server, assignment):
+    interfaces = rci_get_interfaces(client)
+    stored = str((assignment or {}).get("interface_id") or "")
+
+    def is_wireguard(info):
+        return str((info or {}).get("type", "")).lower() == "wireguard"
+
+    if stored and stored in interfaces and is_wireguard(interfaces.get(stored)):
+        return stored
+    for interface_id, info in interfaces.items():
+        if not is_wireguard(info):
+            continue
+        if info.get("description") == server["name"] or interface_id == server["name"]:
+            return interface_id
+    if stored and stored in interfaces:
+        return stored
+    return ""
+
+
+def apply_domain_routes_to_router(router, server, assignment, selected_lists):
+    client = RciClient(router)
+    interface_id = find_amnezia_interface(client, server, assignment)
+    if not interface_id:
+        raise RciError(
+            "Интерфейс AmneziaWG для сервера "
+            f"«{server['name']}» не найден на роутере. "
+            "Сначала включите подключение и примените конфигурацию сервера."
+        )
+    output = []
+    removed = reset_domain_list_groups(client)
+    if removed:
+        output.append(removed)
+    lists = [item for item in selected_lists if item.get("domains")]
+    for index, item in enumerate(lists):
+        group_name = f"domain-list{index}"
+        description = item.get("description") or item.get("name") or item["id"]
+        domains = list(item.get("domains") or [])
+        create_domain_object_group(client, group_name, description, domains)
+        output.append(
+            f"Создана группа {group_name} ({description}), записей: {len(domains)}"
+        )
+    for index, item in enumerate(lists):
+        group_name = f"domain-list{index}"
+        description = item.get("description") or item.get("name") or item["id"]
+        set_domain_group_route(client, group_name, interface_id)
+        output.append(
+            f"Маршрут DNS {group_name} ({description}) → {interface_id}"
+        )
+    if not lists:
+        output.append("Списки доменов не выбраны — маршруты DNS не созданы")
+    output.append(rci_save_config(client))
+    return interface_id, "\n".join(output)
+
+
+def cleanup_domain_routes_for_interfaces(client, interface_ids):
+    if not interface_ids:
+        return ""
+    targets = sorted(
+        {
+            route["group"]
+            for route in get_group_routes(client)
+            if DOMAIN_GROUP_NAME_RE.match(route["group"])
+            and route.get("iface") in interface_ids
+        }
+    )
+    if not targets:
+        return ""
+    lines = []
+    for group_name in targets:
+        if remove_group_routes(client, group_name):
+            rci_send_quiet(client, [f"no object-group fqdn {group_name}"])
+            lines.append(f"Удалён маршрут DNS {group_name}")
+        else:
+            lines.append(
+                f"Предупреждение: не удалось удалить маршрут DNS {group_name}"
+            )
+    return "\n".join(lines)
 
 
 #------------------------------------Общие настройки групп------------------------------------
@@ -2036,6 +2645,11 @@ class Handler(BaseHTTPRequestHandler):
             self._route_groups(method, parts[2:])
             return
 
+        # /api/domain-lists/...
+        if len(parts) >= 2 and parts[0] == "api" and parts[1] == "domain-lists":
+            self._route_domain_lists(method, parts[2:])
+            return
+
         raise ApiError(404, "Не найдено")
 
     def _route_wg_servers(self, method, router_id, rest):
@@ -2109,6 +2723,35 @@ class Handler(BaseHTTPRequestHandler):
             if len(rest) == 4 and rest[3] == "config" and method == "POST":
                 self._upload_amnezia_config(server_id, rest[2])
                 return
+            if len(rest) == 4 and rest[3] == "domain-lists" and method == "POST":
+                self._set_amnezia_router_domain_lists(server_id, rest[2])
+                return
+            if len(rest) == 4 and rest[3] == "domain-routes" and method == "POST":
+                self._apply_amnezia_domain_routes(server_id, rest[2])
+                return
+        raise ApiError(404, "Не найдено")
+
+    def _route_domain_lists(self, method, rest):
+        if not rest:
+            if method == "GET":
+                self._list_domain_lists()
+                return
+            if method == "POST":
+                self._create_domain_list()
+                return
+            raise ApiError(404, "Не найдено")
+        if len(rest) == 1 and rest[0] == "restore-defaults" and method == "POST":
+            self._restore_default_domain_lists()
+            return
+        list_id = rest[0]
+        if not DOMAIN_LIST_ID_RE.match(list_id or ""):
+            raise ApiError(400, "Некорректный ID списка доменов")
+        if len(rest) == 1 and method == "POST":
+            self._update_domain_list(list_id)
+            return
+        if len(rest) == 1 and method == "DELETE":
+            self._delete_domain_list(list_id)
+            return
         raise ApiError(404, "Не найдено")
 
     def _route_groups(self, method, rest):
@@ -2160,7 +2803,12 @@ class Handler(BaseHTTPRequestHandler):
                 wg_servers[router["id"]] = [
                     public_wg_server(server) for server in load_wg_servers(router["id"])
                 ]
-            amnezia = [public_amnezia_server(s) for s in load_amnezia()["servers"]]
+            domain_lists_store = load_domain_lists()
+            domain_lists = domain_lists_store["lists"]
+            amnezia = [
+                public_amnezia_server(s, domain_lists)
+                for s in load_amnezia()["servers"]
+            ]
             groups = [public_group(g) for g in load_groups()["groups"]]
         self._json(
             200,
@@ -2171,6 +2819,13 @@ class Handler(BaseHTTPRequestHandler):
                 "wg_servers": wg_servers,
                 "amnezia_servers": amnezia,
                 "groups": groups,
+                "domain_lists": [public_domain_list(item) for item in domain_lists],
+                "domain_lists_defaults_loaded_at": domain_lists_store.get(
+                    "defaults_loaded_at", ""
+                ),
+                "domain_lists_source": domain_lists_store.get(
+                    "source", DOMAIN_LISTS_PAGE_URL
+                ),
                 "doh_options": DOH_SERVERS,
             },
         )
@@ -2516,6 +3171,142 @@ class Handler(BaseHTTPRequestHandler):
             "results": [result],
         })
 
+    #------------------------------------Списки доменов------------------------------------
+
+    def _list_domain_lists(self):
+        with STATE_LOCK:
+            store = load_domain_lists()
+        self._json(
+            200,
+            {
+                "lists": [public_domain_list(item) for item in store["lists"]],
+                "defaults_loaded_at": store.get("defaults_loaded_at", ""),
+                "source": store.get("source", DOMAIN_LISTS_PAGE_URL),
+            },
+        )
+
+    def _create_domain_list(self):
+        data = self._read_json()
+        name = normalize_label(
+            data.get("name"), "название списка доменов", max_len=80
+        )
+        description = normalize_label(
+            data.get("description"), "описание списка доменов", max_len=160, default=name
+        )
+        domains = normalize_domain_entries(data.get("domains"))
+        if not domains:
+            raise ApiError(
+                400, "Список доменов пуст или не содержит корректных доменов/адресов"
+            )
+        with STATE_LOCK:
+            store = load_domain_lists()
+            if any(
+                item.get("name", "").lower() == name.lower()
+                for item in store["lists"]
+            ):
+                raise ApiError(
+                    409, f"Список доменов с названием «{name}» уже существует"
+                )
+            base_id = domain_list_slug(name, "custom")
+            list_id = base_id
+            suffix = 2
+            while find_domain_list(store["lists"], list_id) is not None:
+                list_id = f"{base_id[:56]}-{suffix}"
+                suffix += 1
+            item = {
+                "id": list_id,
+                "name": name,
+                "description": description,
+                "domains": domains,
+                "is_default": False,
+                "source_file": "",
+                "updated": now_iso(),
+            }
+            store["lists"].append(item)
+            save_domain_lists(store)
+        log.info("Добавлен список доменов %s (%s)", name, list_id)
+        self._json(201, {"list": public_domain_list(item)})
+
+    def _update_domain_list(self, list_id):
+        data = self._read_json()
+        with STATE_LOCK:
+            store = load_domain_lists()
+            item = find_domain_list(store["lists"], list_id)
+            if item is None:
+                raise ApiError(404, "Список доменов не найден")
+            if "name" in data:
+                name = normalize_label(
+                    data.get("name"), "название списка доменов", max_len=80
+                )
+                if any(
+                    other.get("id") != list_id
+                    and other.get("name", "").lower() == name.lower()
+                    for other in store["lists"]
+                ):
+                    raise ApiError(
+                        409, f"Список доменов с названием «{name}» уже существует"
+                    )
+                item["name"] = name
+            if "description" in data:
+                item["description"] = normalize_label(
+                    data.get("description"),
+                    "описание списка доменов",
+                    max_len=160,
+                    default=item["name"],
+                )
+            if "domains" in data:
+                item["domains"] = normalize_domain_entries(data.get("domains"))
+            item["updated"] = now_iso()
+            save_domain_lists(store)
+        log.info("Сохранён список доменов %s (%s)", item["name"], list_id)
+        self._json(200, {"list": public_domain_list(item)})
+
+    def _delete_domain_list(self, list_id):
+        with STATE_LOCK:
+            store = load_domain_lists()
+            item = find_domain_list(store["lists"], list_id)
+            if item is None:
+                raise ApiError(404, "Список доменов не найден")
+            store["lists"] = [
+                entry for entry in store["lists"] if entry.get("id") != list_id
+            ]
+            save_domain_lists(store)
+            amnezia = load_amnezia()
+            changed_amnezia = False
+            for server in amnezia.get("servers", []):
+                for assignment in (server.get("routers") or {}).values():
+                    if not isinstance(assignment, dict):
+                        continue
+                    excluded = assignment.get("excluded_domain_lists") or []
+                    if list_id in excluded:
+                        assignment["excluded_domain_lists"] = [
+                            value for value in excluded if value != list_id
+                        ]
+                        changed_amnezia = True
+            if changed_amnezia:
+                save_amnezia(amnezia)
+        log.info("Удалён список доменов %s (%s)", item["name"], list_id)
+        self._json(200, {"ok": True})
+
+    def _restore_default_domain_lists(self):
+        lists = fetch_default_domain_lists()
+        with STATE_LOCK:
+            store = {
+                "lists": lists,
+                "defaults_loaded_at": now_iso(),
+                "source": DOMAIN_LISTS_PAGE_URL,
+            }
+            save_domain_lists(store)
+        log.info("Списки доменов восстановлены по умолчанию (%d шт.)", len(lists))
+        self._json(
+            200,
+            {
+                "ok": True,
+                "lists": [public_domain_list(item) for item in lists],
+                "defaults_loaded_at": store["defaults_loaded_at"],
+            },
+        )
+
     #------------------------------------AmneziaWG 3.1------------------------------------
 
     def _create_amnezia_server(self):
@@ -2535,15 +3326,7 @@ class Handler(BaseHTTPRequestHandler):
                 "id": uuid.uuid4().hex[:12],
                 "name": name,
                 "enabled": False,
-                "routers": {
-                    rid: {
-                        "interface_id": "",
-                        "config_filename": "",
-                        "uploaded_at": "",
-                        "applied_at": "",
-                    }
-                    for rid in router_ids
-                },
+                "routers": {rid: new_amnezia_assignment() for rid in router_ids},
                 "created": timestamp,
                 "updated": timestamp,
             }
@@ -2608,12 +3391,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "Сервер AmneziaWG не найден")
             if router_id in server.setdefault("routers", {}):
                 raise ApiError(409, "Роутер уже назначен этому серверу")
-            server["routers"][router_id] = {
-                "interface_id": "",
-                "config_filename": "",
-                "uploaded_at": "",
-                "applied_at": "",
-            }
+            server["routers"][router_id] = new_amnezia_assignment()
             server["updated"] = now_iso()
             save_amnezia(store)
         self._json(201, {"server": public_amnezia_server(server)})
@@ -2860,6 +3638,131 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": all_ok,
                 "results": results,
                 "server": public_server,
+            },
+        )
+
+    #------------------------------------AmneziaWG: маршруты DNS по спискам------------------------------------
+
+    def _set_amnezia_router_domain_lists(self, server_id, router_id):
+        if not ID_RE.match(router_id or ""):
+            raise ApiError(400, "Некорректный ID роутера")
+        data = self._read_json()
+        with STATE_LOCK:
+            domain_lists = load_domain_lists()["lists"]
+            selected_ids = normalize_selected_domain_list_ids(
+                data.get("list_ids", []), domain_lists
+            )
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "Сервер AmneziaWG не найден")
+            assignment = (server.get("routers") or {}).get(router_id)
+            if assignment is None:
+                raise ApiError(404, "Роутер не назначен этому серверу")
+            if not isinstance(assignment, dict):
+                assignment = new_amnezia_assignment()
+                server["routers"][router_id] = assignment
+            selected_set = set(selected_ids)
+            assignment["excluded_domain_lists"] = [
+                item["id"] for item in domain_lists if item["id"] not in selected_set
+            ]
+            server["updated"] = now_iso()
+            save_amnezia(store)
+            public = public_amnezia_server(server, domain_lists)
+        self._json(200, {"ok": True, "server": public})
+
+    def _apply_amnezia_domain_routes(self, server_id, router_id):
+        if not ID_RE.match(router_id or ""):
+            raise ApiError(400, "Некорректный ID роутера")
+        data = self._read_json(allow_empty=True)
+        raw_list_ids = data.get("list_ids") if "list_ids" in data else None
+        with STATE_LOCK:
+            domain_lists = load_domain_lists()["lists"]
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "Сервер AmneziaWG не найден")
+            assignment = (server.get("routers") or {}).get(router_id)
+            if assignment is None:
+                raise ApiError(404, "Роутер не назначен этому серверу")
+            if not isinstance(assignment, dict):
+                assignment = new_amnezia_assignment()
+                server["routers"][router_id] = assignment
+            if raw_list_ids is not None:
+                selected_ids = normalize_selected_domain_list_ids(
+                    raw_list_ids, domain_lists
+                )
+                selected_set = set(selected_ids)
+                assignment["excluded_domain_lists"] = [
+                    item["id"]
+                    for item in domain_lists
+                    if item["id"] not in selected_set
+                ]
+                server["updated"] = now_iso()
+                save_amnezia(store)
+            router = find_router(router_id)
+            if router is None:
+                raise ApiError(404, "Роутер не найден")
+            selected_lists = amnezia_selected_domain_lists(
+                domain_lists, assignment
+            )
+            assignment_snapshot = dict(assignment)
+            server_snapshot = {
+                "id": server["id"],
+                "name": server["name"],
+            }
+
+        result = {
+            "router_id": router["id"],
+            "router_name": router.get("name") or router["ip"],
+            "router_ip": router["ip"],
+            "ok": False,
+            "output": "",
+        }
+        applied_interface_id = ""
+        with OP_LOCK:
+            try:
+                applied_interface_id, output = apply_domain_routes_to_router(
+                    router, server_snapshot, assignment_snapshot, selected_lists
+                )
+                result["ok"] = True
+                result["output"] = output
+            except RciError as exc:
+                result["output"] = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                log.exception(
+                    "Ошибка применения DNS-маршрутов на %s", router["ip"]
+                )
+                result["output"] = str(exc)
+
+        with STATE_LOCK:
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is not None and result["ok"]:
+                assignment = (server.get("routers") or {}).get(router_id)
+                if assignment is not None:
+                    assignment["interface_id"] = applied_interface_id
+                    assignment["domain_routes_applied_at"] = now_iso()
+                    assignment["domain_routes_applied_signature"] = (
+                        domain_routes_signature(applied_interface_id, selected_lists)
+                    )
+                    server["updated"] = now_iso()
+                    save_amnezia(store)
+            public = (
+                public_amnezia_server(server, domain_lists) if server else None
+            )
+        log.info(
+            "AmneziaWG %s, роутер %s: маршруты DNS по спискам %s",
+            server_snapshot["name"],
+            router_id,
+            "применены" if result["ok"] else "не применены",
+        )
+        self._json(
+            200,
+            {
+                "ok": result["ok"],
+                "results": [result],
+                "server": public,
             },
         )
 

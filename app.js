@@ -8,12 +8,17 @@ const state = {
   wgServers: {},
   amneziaServers: [],
   groups: [],
+  domainLists: [],
+  domainListsDefaultsLoadedAt: '',
+  domainListsSource: '',
   dohOptions: [],
   selectedWgRouter: null,
   selectedWgServerId: null,
   editingGroupId: null,
   wgGeneratorOpen: false,
   currentWgServer: null,
+  amneziaSubtabs: {},
+  openDomainLists: new Set(),
 };
 
 let busy = false;
@@ -539,6 +544,133 @@ function closeQrCode() {
   $('#qr-modal').classList.add('hidden');
 }
 
+//------------------------------------Списки доменов------------------------------------
+
+function renderDomainLists() {
+  const meta = $('#domain-lists-meta');
+  if (meta) {
+    const parts = [];
+    if (state.domainListsSource) parts.push(`Источник по умолчанию: ${state.domainListsSource}`);
+    if (state.domainListsDefaultsLoadedAt) {
+      parts.push(`Загружены: ${formatDate(state.domainListsDefaultsLoadedAt)}`);
+    }
+    meta.textContent = parts.join(' · ');
+  }
+  const container = $('#domain-lists-container');
+  if (!container) return;
+  container.innerHTML = '';
+  if (state.domainLists.length === 0) {
+    const card = document.createElement('section');
+    card.className = 'card';
+    card.innerHTML = '<p class="empty">Списки доменов не загружены. Нажмите «Восстановить по умолчанию», чтобы скачать их из GitHub.</p>';
+    container.appendChild(card);
+    return;
+  }
+
+  for (const list of state.domainLists) {
+    const details = document.createElement('details');
+    details.className = 'card domain-list-item';
+    details.dataset.listId = list.id;
+    if (state.openDomainLists.has(list.id)) details.open = true;
+    details.addEventListener('toggle', () => {
+      if (details.open) state.openDomainLists.add(list.id);
+      else state.openDomainLists.delete(list.id);
+    });
+
+    const summary = document.createElement('summary');
+    const desc = list.description && list.description !== list.name
+      ? ` (${list.description})`
+      : '';
+    summary.innerHTML = `<strong>${escapeHtml(list.name)}</strong>${escapeHtml(desc)} ` +
+      `<span class="hint">— записей: ${Number(list.count) || 0}${list.is_default ? ' · список по умолчанию' : ' · свой список'}</span>`;
+    details.appendChild(summary);
+
+    const editor = document.createElement('div');
+    editor.className = 'domain-list-editor';
+
+    const fields = document.createElement('div');
+    fields.className = 'grid-form';
+    const nameLabel = document.createElement('label');
+    nameLabel.textContent = 'Название списка';
+    const nameInput = document.createElement('input');
+    nameInput.value = list.name;
+    nameInput.required = true;
+    nameInput.autocomplete = 'off';
+    nameLabel.appendChild(nameInput);
+    const descLabel = document.createElement('label');
+    descLabel.textContent = 'Описание (для object-group на роутере)';
+    const descInput = document.createElement('input');
+    descInput.value = list.description || '';
+    descInput.autocomplete = 'off';
+    descLabel.appendChild(descInput);
+    fields.appendChild(nameLabel);
+    fields.appendChild(descLabel);
+    editor.appendChild(fields);
+
+    const domainsLabel = document.createElement('label');
+    domainsLabel.textContent = 'Домены, IP-адреса или подсети (по одному на строку; # — комментарий)';
+    const textarea = document.createElement('textarea');
+    textarea.value = (list.domains || []).join('\n');
+    textarea.spellcheck = false;
+    domainsLabel.appendChild(textarea);
+    editor.appendChild(domainsLabel);
+
+    const actions = document.createElement('div');
+    actions.className = 'actions-row';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.textContent = 'Сохранить список';
+    saveBtn.addEventListener('click', async () => {
+      try {
+        setBusy(true);
+        const payload = {
+          name: nameInput.value.trim(),
+          description: descInput.value.trim(),
+          domains: textarea.value,
+        };
+        const data = await api(`/api/domain-lists/${encodeURIComponent(list.id)}`, {
+          method: 'POST',
+          body: payload,
+        });
+        renderResult([{
+          router_name: `Список доменов «${data.list?.name || payload.name}»`,
+          ok: true,
+          output: `Сохранено записей: ${data.list?.count ?? 0}. Примените маршруты на роутерах во вкладке AmneziaWG.`,
+        }]);
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+    actions.appendChild(saveBtn);
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'danger';
+    deleteBtn.textContent = 'Удалить список';
+    deleteBtn.addEventListener('click', async () => {
+      if (!confirm(`Удалить список доменов «${list.name}»? Маршруты этого списка исчезнут с роутеров после применения маршрутов.`)) return;
+      try {
+        setBusy(true);
+        await api(`/api/domain-lists/${encodeURIComponent(list.id)}`, { method: 'DELETE' });
+        state.openDomainLists.delete(list.id);
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+    actions.appendChild(deleteBtn);
+    editor.appendChild(actions);
+    details.appendChild(editor);
+    container.appendChild(details);
+  }
+}
+
 //------------------------------------AmneziaWG 3.1------------------------------------
 
 function renderAmneziaCreateRouters() {
@@ -547,6 +679,132 @@ function renderAmneziaCreateRouters() {
     renderRouterChecks(container, selected);
   });
   $('#amnezia-no-routers').classList.toggle('hidden', state.routers.length > 0);
+}
+
+function renderAmneziaDomainListsPanel(server, container) {
+  container.innerHTML = '';
+  const hint = document.createElement('p');
+  hint.className = 'hint';
+  hint.textContent =
+    'Общий список доменов применяется ко всем роутерам сервера. Снимите галочку у списка, ' +
+    'чтобы не создавать для него маршрут DNS на конкретном роутере. Изменения сохраняются ' +
+    'локально, а на роутер отправляются только по кнопке «Применить маршруты».';
+  container.appendChild(hint);
+
+  if (!server.routers || server.routers.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = 'Сначала назначьте роутеры этому серверу AmneziaWG.';
+    container.appendChild(empty);
+    return;
+  }
+
+  if (state.domainLists.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = 'Списки доменов не загружены. Откройте вкладку «Списки доменов» и восстановите списки по умолчанию.';
+    container.appendChild(empty);
+  }
+
+  for (const assignment of server.routers) {
+    const excluded = new Set(assignment.excluded_domain_lists || []);
+    const block = document.createElement('div');
+    block.className = 'domain-route-block';
+
+    const head = document.createElement('div');
+    head.className = 'section-head';
+    const headText = document.createElement('div');
+    const title = document.createElement('h3');
+    title.textContent = routerName(assignment.router_id);
+    headText.appendChild(title);
+    const meta = document.createElement('p');
+    meta.className = 'hint';
+    const ifaceText = assignment.interface_id
+      ? `интерфейс ${assignment.interface_id}`
+      : 'интерфейс ещё не применён';
+    const appliedText = assignment.domain_routes_applied_at
+      ? ` · маршруты применены: ${formatDate(assignment.domain_routes_applied_at)}`
+      : ' · маршруты ещё не применялись';
+    meta.textContent = `${ifaceText}${appliedText}`;
+    headText.appendChild(meta);
+    head.appendChild(headText);
+
+    const badge = document.createElement('span');
+    badge.className = `badge ${assignment.domain_routes_dirty ? 'warn' : 'ok'}`;
+    badge.textContent = assignment.domain_routes_dirty ? 'Не применено' : 'Применено';
+    head.appendChild(badge);
+    block.appendChild(head);
+
+    const grid = document.createElement('div');
+    grid.className = 'checkbox-grid';
+    for (const list of state.domainLists) {
+      const label = document.createElement('label');
+      label.className = 'checkbox-label';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = list.id;
+      input.checked = !excluded.has(list.id);
+      input.addEventListener('change', async () => {
+        const selectedIds = Array.from(grid.querySelectorAll('input[type="checkbox"]:checked'))
+          .map((item) => item.value);
+        try {
+          setBusy(true);
+          const data = await api(
+            `/api/amnezia/servers/${encodeURIComponent(server.id)}/routers/${encodeURIComponent(assignment.router_id)}/domain-lists`,
+            { method: 'POST', body: { list_ids: selectedIds } },
+          );
+          const idx = state.amneziaServers.findIndex((item) => item.id === server.id);
+          if (idx >= 0 && data.server) state.amneziaServers[idx] = data.server;
+          renderAmnezia();
+        } catch (err) {
+          showError(err.message);
+          renderAmnezia();
+        } finally {
+          setBusy(false);
+        }
+      });
+      label.appendChild(input);
+      const desc = list.description && list.description !== list.name
+        ? ` (${list.description})`
+        : '';
+      label.appendChild(document.createTextNode(
+        `${list.name}${desc} — ${Number(list.count) || 0}`,
+      ));
+      grid.appendChild(label);
+    }
+    block.appendChild(grid);
+
+    const actions = document.createElement('div');
+    actions.className = 'actions-row';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'primary-action';
+    applyBtn.textContent = 'Применить маршруты';
+    applyBtn.addEventListener('click', async () => {
+      const selectedIds = Array.from(grid.querySelectorAll('input[type="checkbox"]:checked'))
+        .map((item) => item.value);
+      if (!confirm(
+        `Применить DNS-маршруты по выбранным спискам доменов на роутере ${routerName(assignment.router_id)} ` +
+        `через интерфейс AmneziaWG сервера «${server.name}»?`,
+      )) return;
+      try {
+        setBusy(true);
+        const data = await api(
+          `/api/amnezia/servers/${encodeURIComponent(server.id)}/routers/${encodeURIComponent(assignment.router_id)}/domain-routes`,
+          { method: 'POST', body: { list_ids: selectedIds } },
+        );
+        renderResult(data.results || []);
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+    actions.appendChild(applyBtn);
+    block.appendChild(actions);
+    container.appendChild(block);
+  }
 }
 
 function renderAmnezia() {
@@ -633,6 +891,27 @@ function renderAmnezia() {
     headerRight.appendChild(delServerBtn);
     header.appendChild(headerRight);
     card.appendChild(header);
+
+    const activeSubtab = state.amneziaSubtabs[server.id] || 'settings';
+    const subtabs = document.createElement('div');
+    subtabs.className = 'subtabs';
+    for (const [key, label] of [['settings', 'Настройки'], ['domain-lists', 'Списки доменов']]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `subtab-button${activeSubtab === key ? ' active' : ''}`;
+      btn.textContent = label;
+      btn.addEventListener('click', () => {
+        state.amneziaSubtabs[server.id] = key;
+        renderAmnezia();
+      });
+      subtabs.appendChild(btn);
+    }
+    card.appendChild(subtabs);
+
+    const settingsPanel = document.createElement('div');
+    settingsPanel.className = `subtab-panel${activeSubtab === 'settings' ? '' : ' hidden'}`;
+    const domainsPanel = document.createElement('div');
+    domainsPanel.className = `subtab-panel${activeSubtab === 'domain-lists' ? '' : ' hidden'}`;
 
     const assignedIds = (server.routers || []).map((r) => r.router_id);
     const tableWrap = document.createElement('div');
@@ -737,7 +1016,7 @@ function renderAmnezia() {
     }
 
     tableWrap.appendChild(table);
-    card.appendChild(tableWrap);
+    settingsPanel.appendChild(tableWrap);
 
     const addRow = document.createElement('div');
     addRow.className = 'grid-form add-router-row';
@@ -777,8 +1056,11 @@ function renderAmnezia() {
     });
     addRow.appendChild(select);
     addRow.appendChild(addBtn);
-    card.appendChild(addRow);
+    settingsPanel.appendChild(addRow);
 
+    renderAmneziaDomainListsPanel(server, domainsPanel);
+    card.appendChild(settingsPanel);
+    card.appendChild(domainsPanel);
     list.appendChild(card);
   }
 }
@@ -1007,6 +1289,9 @@ async function refresh() {
   state.wgServers = data.wg_servers || {};
   state.amneziaServers = data.amnezia_servers || [];
   state.groups = data.groups || [];
+  state.domainLists = data.domain_lists || [];
+  state.domainListsDefaultsLoadedAt = data.domain_lists_defaults_loaded_at || '';
+  state.domainListsSource = data.domain_lists_source || '';
   state.dohOptions = data.doh_options || [];
 
   if (state.selectedWgRouter && !state.routers.some((r) => r.id === state.selectedWgRouter)) {
@@ -1018,6 +1303,7 @@ async function refresh() {
 
   renderRouters();
   renderWgTab();
+  renderDomainLists();
   renderAmnezia();
   renderGroups();
   applyBusyState();
@@ -1242,6 +1528,55 @@ function bindForms() {
     if (!qrData) return;
     const filename = `${String(qrData.peerName || 'peer').replace(/[^A-Za-z0-9._-]+/g, '_')}.conf`;
     downloadBlob(qrData.text, filename);
+  });
+
+  // Списки доменов: создать
+  $('#domain-list-create-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const payload = {
+      name: $('#domain-list-new-name').value.trim(),
+      description: $('#domain-list-new-description').value.trim(),
+      domains: $('#domain-list-new-domains').value,
+    };
+    if (!payload.domains.trim()) {
+      showError('Введите хотя бы один домен, IP-адрес или подсеть');
+      return;
+    }
+    try {
+      setBusy(true);
+      const data = await api('/api/domain-lists', { method: 'POST', body: payload });
+      event.target.reset();
+      renderResult([{
+        router_name: `Список доменов «${data.list?.name || payload.name}»`,
+        ok: true,
+        output: `Добавлен список, записей: ${data.list?.count ?? 0}.`,
+      }]);
+      await refresh();
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  // Списки доменов: восстановить по умолчанию
+  $('#domain-lists-restore').addEventListener('click', async () => {
+    if (!confirm('Восстановить списки доменов по умолчанию из GitHub? Все изменения и добавленные списки будут заменены.')) return;
+    try {
+      setBusy(true);
+      const data = await api('/api/domain-lists/restore-defaults', { method: 'POST' });
+      state.openDomainLists.clear();
+      await refresh();
+      renderResult([{
+        router_name: 'Списки доменов',
+        ok: true,
+        output: `Загружено списков по умолчанию: ${(data.lists || []).length}. Не забудьте применить маршруты на роутерах.`,
+      }]);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
   });
 
   // AmneziaWG: добавить сервер

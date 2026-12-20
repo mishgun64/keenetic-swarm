@@ -52,6 +52,24 @@ pip-зависимостей (только stdlib), упакованный в Do
     включение не пересоздаёт подключение). Интерфейсы удаляются только при
     удалении сервера или роутера из сервера. Если при включении часть
     роутеров не применилась, успешно применённые откатываются.
+- **Списки доменов**:
+  - общая вкладка со списками доменов; при первом запуске (и по кнопке
+    **«Восстановить по умолчанию»**) списки скачиваются из
+    `mishgun64/keenetic-entware-tools/domain-lists`;
+  - списки можно редактировать, удалять и добавлять свои (домены,
+    IPv4/IPv6-адреса и подсети, по одной записи на строку);
+  - на роутере по спискам создаются группы объектов `object-group fqdn` и
+    DNS-маршруты `dns-proxy route object-group ... <интерфейс> auto`
+    («Маршруты DNS» в Keenetic), поэтому через AmneziaWG идёт только трафик
+    доменов из выбранных списков.
+- **AmneziaWG 3.1: маршруты DNS по спискам доменов**:
+  - у каждого сервера AmneziaWG появилась вкладка **«Списки доменов»**;
+  - общий список применяется ко всем назначенным роутерам, но для каждого
+    роутера можно снять/поставить галочку и тем самым убрать или добавить
+    маршрут конкретного списка;
+  - выбор сохраняется локально, а на роутер маршруты отправляются только по
+    кнопке **«Применить маршруты»** (интерфейс AmneziaWG должен быть уже
+    применён на роутере).
 - **Группы роутеров**:
   - создание/редактирование групп, выбор роутеров;
   - общие настройки: отключить IPv6 для всех интерфейсов; игнорировать
@@ -87,7 +105,9 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
   состояние переключателя;
 - `amnezia/configs/<server_id>/<router_id>.conf` — загруженные конфиги
   AmneziaWG (с приватными ключами);
-- `groups.json` — группы роутеров и их общие настройки.
+- `groups.json` — группы роутеров и их общие настройки;
+- `domain-lists.json` — общие списки доменов (загруженные по умолчанию и
+  добавленные пользователем).
 
 Список `/api/state` не возвращает пароли роутеров и приватные ключи.
 Приватные ключи входят только в явно скачиваемые `.conf` (под Basic Auth).
@@ -100,7 +120,7 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 |---|---|---|
 | GET | `/` | веб-интерфейс |
 | GET | `/healthz` | `200 ok` (без auth) |
-| GET | `/api/state` | роутеры, WG-серверы, AmneziaWG-серверы, группы, список DoH |
+| GET | `/api/state` | роутеры, WG-серверы, AmneziaWG-серверы, группы, списки доменов, список DoH |
 | POST | `/api/routers` | `{ip, name?, login, password}` |
 | DELETE | `/api/routers/<id>` | удалить роутер и связанные локальные данные |
 | GET | `/api/routers/<id>/wg-servers` | список WireGuard-серверов роутера |
@@ -119,6 +139,13 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | DELETE | `/api/amnezia/servers/<sid>/routers/<rid>` | убрать роутер |
 | POST | `/api/amnezia/servers/<sid>/routers/<rid>/config` | загрузить `.conf` `{content, filename?}` |
 | POST | `/api/amnezia/servers/<sid>/toggle` | включить/выключить `{enabled: true|false}` |
+| POST | `/api/amnezia/servers/<sid>/routers/<rid>/domain-lists` | сохранить выбор списков для роутера `{list_ids: [...]}` (локально) |
+| POST | `/api/amnezia/servers/<sid>/routers/<rid>/domain-routes` | применить DNS-маршруты по спискам на роутере `{list_ids?: [...]}` |
+| GET | `/api/domain-lists` | список общих списков доменов |
+| POST | `/api/domain-lists` | создать свой список `{name, description?, domains}` |
+| POST | `/api/domain-lists/<id>` | изменить список `{name?, description?, domains?}` |
+| DELETE | `/api/domain-lists/<id>` | удалить список |
+| POST | `/api/domain-lists/restore-defaults` | восстановить списки по умолчанию из GitHub |
 | POST | `/api/groups` | создать группу `{name, router_ids, settings}` |
 | POST | `/api/groups/<gid>` | обновить группу |
 | DELETE | `/api/groups/<gid>` | удалить группу |

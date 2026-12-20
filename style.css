@@ -367,3 +367,46 @@ pre {
 @media (max-width: 640px) {
   .add-router-row { grid-template-columns: 1fr; }
 }
+
+.subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.subtab-button {
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  padding: 6px 12px;
+}
+.subtab-button:hover { color: var(--text); filter: none; }
+.subtab-button.active {
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.subtab-panel { display: grid; gap: 10px; }
+
+.domain-route-block {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 10px;
+}
+.domain-route-block h3 { margin: 0 0 2px; }
+.domain-route-block .section-head { margin-bottom: 4px; }
+
+.domain-list-item { padding: 0; }
+.domain-list-item summary {
+  padding: 14px 16px;
+  cursor: pointer;
+  color: var(--text);
+  list-style: revert;
+}
+.domain-list-item[open] summary { border-bottom: 1px solid var(--border); }
+.domain-list-editor { padding: 14px 16px; display: grid; gap: 10px; }

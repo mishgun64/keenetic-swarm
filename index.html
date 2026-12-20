@@ -16,6 +16,7 @@
     <button type="button" class="tab-button active" data-tab="routers" role="tab" aria-selected="true">Роутеры</button>
     <button type="button" class="tab-button" data-tab="wg" role="tab" aria-selected="false">WireGuard-серверы</button>
     <button type="button" class="tab-button" data-tab="amnezia" role="tab" aria-selected="false">AmneziaWG 3.1</button>
+    <button type="button" class="tab-button" data-tab="domain-lists" role="tab" aria-selected="false">Списки доменов</button>
     <button type="button" class="tab-button" data-tab="groups" role="tab" aria-selected="false">Группы роутеров</button>
   </nav>
 
@@ -187,6 +188,36 @@
       </section>
 
       <div id="amnezia-list" class="stack"></div>
+    </section>
+
+    <!-- ============================= Списки доменов ============================= -->
+    <section id="tab-domain-lists" class="tab-panel hidden">
+      <section class="card">
+        <h2>Списки доменов</h2>
+        <p class="hint">Общие списки доменов используются для DNS-маршрутов (<code>object-group fqdn</code> + <code>dns-proxy route</code>) через интерфейс AmneziaWG на роутерах. По умолчанию списки загружаются из <a href="https://github.com/mishgun64/keenetic-entware-tools/tree/main/domain-lists" target="_blank" rel="noopener noreferrer">mishgun64/keenetic-entware-tools/domain-lists</a>; их можно редактировать, удалять и дополнять своими списками.</p>
+        <p id="domain-lists-meta" class="hint"></p>
+        <div class="actions-row">
+          <button type="button" id="domain-lists-restore" class="secondary">Восстановить по умолчанию</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>Добавить свой список</h3>
+        <form id="domain-list-create-form" class="grid-form">
+          <label>Название списка
+            <input id="domain-list-new-name" placeholder="Например, my-services" required autocomplete="off">
+          </label>
+          <label>Описание (необязательно)
+            <input id="domain-list-new-description" placeholder="Отображается в описании группы на роутере" autocomplete="off">
+          </label>
+          <button type="submit">Добавить список</button>
+        </form>
+        <label>Домены, IP-адреса или подсети (по одному на строку; <code>#</code> — комментарий)
+          <textarea id="domain-list-new-domains" placeholder="example.com&#10;sub.example.org&#10;149.154.164.0/22" spellcheck="false"></textarea>
+        </label>
+      </section>
+
+      <div id="domain-lists-container" class="stack"></div>
     </section>
 
     <!-- ============================= Группы роутеров ============================= -->

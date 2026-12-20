@@ -18,6 +18,7 @@ const state = {
 
 let busy = false;
 let qrData = null;
+let amneziaTextTarget = null;
 
 async function api(path, options = {}) {
   const opts = { ...options, headers: { ...(options.headers || {}) } };
@@ -65,7 +66,7 @@ function setBusy(value) {
 
 function applyBusyState() {
   $$('button').forEach((btn) => {
-    if (btn.id === 'qr-close') return;
+    if (btn.id === 'qr-close' || btn.id === 'amnezia-text-close') return;
     btn.disabled = busy;
   });
 }
@@ -664,6 +665,14 @@ function renderAmnezia() {
           : '—'}</td>
         <td class="actions"></td>`;
 
+      const pasteBtn = document.createElement('button');
+      pasteBtn.type = 'button';
+      pasteBtn.className = 'secondary small';
+      pasteBtn.textContent = 'Вставить текст';
+      pasteBtn.addEventListener('click', () => {
+        openAmneziaTextModal(server, assignment);
+      });
+
       const uploadBtn = document.createElement('button');
       uploadBtn.type = 'button';
       uploadBtn.className = 'secondary small';
@@ -721,6 +730,8 @@ function renderAmnezia() {
       const actions = tr.querySelector('.actions');
       actions.appendChild(uploadBtn);
       actions.appendChild(document.createTextNode(' '));
+      actions.appendChild(pasteBtn);
+      actions.appendChild(document.createTextNode(' '));
       actions.appendChild(removeRouterBtn);
       tbody.appendChild(tr);
     }
@@ -769,6 +780,56 @@ function renderAmnezia() {
     card.appendChild(addRow);
 
     list.appendChild(card);
+  }
+}
+
+function openAmneziaTextModal(server, assignment) {
+  amneziaTextTarget = { server, routerId: assignment.router_id };
+  $('#amnezia-text-modal-hint').textContent =
+    `Сервер «${server.name}», роутер «${routerName(assignment.router_id)}». ` +
+    `Конфигурация будет сохранена как ${server.name}.conf.`;
+  const textarea = $('#amnezia-config-text');
+  textarea.value = '';
+  $('#amnezia-text-modal').classList.remove('hidden');
+  textarea.focus();
+}
+
+function closeAmneziaTextModal() {
+  amneziaTextTarget = null;
+  $('#amnezia-config-text').value = '';
+  $('#amnezia-text-modal').classList.add('hidden');
+}
+
+async function submitAmneziaTextConfig() {
+  if (!amneziaTextTarget) return;
+  const { server, routerId } = amneziaTextTarget;
+  const content = $('#amnezia-config-text').value;
+  if (!content.trim()) {
+    showError('Вставьте текст конфигурации AmneziaWG (.conf)');
+    return;
+  }
+  const filename = `${server.name}.conf`.slice(0, 128);
+  try {
+    setBusy(true);
+    const data = await api(
+      `/api/amnezia/servers/${encodeURIComponent(server.id)}/routers/${encodeURIComponent(routerId)}/config`,
+      { method: 'POST', body: { content, filename } },
+    );
+    closeAmneziaTextModal();
+    if (data.results && data.results.length > 0) {
+      renderResult(data.results);
+    } else {
+      renderResult([{
+        router_name: `Сервер ${server.name}`,
+        ok: true,
+        output: `Конфиг ${filename} загружен для роутера ${routerName(routerId)}.`,
+      }]);
+    }
+    await refresh();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    setBusy(false);
   }
 }
 
@@ -1157,13 +1218,23 @@ function bindForms() {
     }
   });
 
+  // Модалка вставки текста конфигурации AmneziaWG
+  $('#amnezia-text-close').addEventListener('click', closeAmneziaTextModal);
+  $('#amnezia-text-submit').addEventListener('click', submitAmneziaTextConfig);
+  $('#amnezia-text-modal').addEventListener('click', (event) => {
+    if (event.target === $('#amnezia-text-modal')) closeAmneziaTextModal();
+  });
+
   // QR-модалка
   $('#qr-close').addEventListener('click', closeQrCode);
   $('#qr-modal').addEventListener('click', (event) => {
     if (event.target === $('#qr-modal')) closeQrCode();
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !$('#qr-modal').classList.contains('hidden')) {
+    if (event.key !== 'Escape') return;
+    if (!$('#amnezia-text-modal').classList.contains('hidden')) {
+      closeAmneziaTextModal();
+    } else if (!$('#qr-modal').classList.contains('hidden')) {
       closeQrCode();
     }
   });

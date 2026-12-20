@@ -41,7 +41,7 @@ KEENETIC_UI_PASSWORD.
   DELETE /api/amnezia/servers/<sid>          удалить сервер
   POST   /api/amnezia/servers/<sid>/routers  назначить роутер
   DELETE /api/amnezia/servers/<sid>/routers/<rid>
-  POST   /api/amnezia/servers/<sid>/routers/<rid>/config  загрузить .conf
+  POST   /api/amnezia/servers/<sid>/routers/<rid>/config  загрузить .conf (файл или текст)
   POST   /api/amnezia/servers/<sid>/toggle   включить/выключить на роутерах
   POST   /api/groups                         создать группу
   POST   /api/groups/<gid>                   обновить группу
@@ -2616,7 +2616,7 @@ class Handler(BaseHTTPRequestHandler):
         data = self._read_json()
         content = data.get("content")
         if not isinstance(content, str) or not content.strip():
-            raise ApiError(400, "Файл конфигурации пуст")
+            raise ApiError(400, "Конфигурация пуста")
         if len(content.encode("utf-8")) > MAX_CONF_BYTES:
             raise ApiError(413, "Конфигурация слишком большая (максимум 256 КБ)")
         normalized = content.replace("\r\n", "\n").replace("\r", "\n")

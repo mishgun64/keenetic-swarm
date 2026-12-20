@@ -175,7 +175,7 @@
     <section id="tab-amnezia" class="tab-panel hidden">
       <section class="card">
         <h2>Серверы AmneziaWG 3.1</h2>
-        <p class="hint">Удалённые серверы AmneziaWG 3.1 (например, public, private, reserve). Для каждого сервера назначьте роутеры и загрузите отдельный файл конфигурации для каждого роутера. Имя подключения и имя пира на роутере задаются из названия сервера. Переключатель включает подключение на назначенных роутерах.</p>
+        <p class="hint">Удалённые серверы AmneziaWG 3.1 (например, public, private, reserve). Для каждого сервера назначьте роутеры и загрузите отдельный файл конфигурации для каждого роутера или вставьте текст конфигурации. Имя подключения и имя пира на роутере задаются из названия сервера. Переключатель включает подключение на назначенных роутерах.</p>
         <form id="amnezia-create-form" class="grid-form">
           <label>Название сервера
             <input id="amnezia-name" placeholder="public" required autocomplete="off">
@@ -229,6 +229,22 @@
       <div id="result-body" class="empty">Операции ещё не выполнялись.</div>
     </section>
   </main>
+
+  <div id="amnezia-text-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="amnezia-text-modal-title">
+    <div class="modal-card wide">
+      <div class="section-head">
+        <h2 id="amnezia-text-modal-title">Вставить текст конфигурации</h2>
+        <button type="button" id="amnezia-text-close" class="secondary small">Закрыть</button>
+      </div>
+      <p id="amnezia-text-modal-hint" class="hint"></p>
+      <label>Текст конфигурации AmneziaWG (.conf)
+        <textarea id="amnezia-config-text" placeholder="[Interface]&#10;PrivateKey = ...&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = ...&#10;AllowedIPs = ..." spellcheck="false"></textarea>
+      </label>
+      <div class="actions-row">
+        <button type="button" id="amnezia-text-submit">Загрузить конфигурацию</button>
+      </div>
+    </div>
+  </div>
 
   <div id="qr-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
     <div class="modal-card">

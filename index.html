@@ -55,7 +55,7 @@
     <section id="tab-wg" class="tab-panel hidden">
       <section class="card">
         <h2>WireGuard-серверы роутеров</h2>
-        <p class="hint">Настройки сервера уникальны для каждого роутера. Сначала выберите роутер, затем создайте сервер через генератор, добавьте пиров и нажмите «Применить» — изменения будут отправлены на выбранный роутер.</p>
+        <p class="hint">У каждого роутера может быть несколько WireGuard-серверов. Сначала выберите роутер, затем создайте нужное число серверов, задайте каждому отображаемое название в веб-интерфейсе, добавьте пиров и нажмите «Применить» — изменения будут отправлены на выбранный роутер. Техническое имя интерфейса на роутере подбирается автоматически и в интерфейсе не показывается.</p>
         <div id="wg-router-list" class="router-list"></div>
         <p id="wg-no-routers" class="empty hidden">Сначала добавьте хотя бы один роутер во вкладке «Роутеры».</p>
       </section>
@@ -70,12 +70,20 @@
             <div id="wg-status-wrap"></div>
           </div>
 
+          <div id="wg-servers-list-wrap" class="hidden">
+            <div class="section-head">
+              <h3>Серверы роутера</h3>
+              <button type="button" id="wg-new-server" class="secondary">Создать ещё один сервер</button>
+            </div>
+            <div id="wg-server-list" class="router-list"></div>
+          </div>
+
           <div id="wg-generator-wrap">
             <h3 id="wg-generator-title">Генератор WireGuard-сервера</h3>
-            <p class="hint">Создаёт новый сервер с новой парой ключей. Настройки и пиры сохраняются локально и отправляются на роутер только по кнопке «Применить». Существующие интерфейсы на роутере не удаляются: если указанное имя занято, будет выбран свободный WireguardN.</p>
+            <p class="hint">Создаёт новый сервер с новой парой ключей. Настройки и пиры сохраняются локально и отправляются на роутер только по кнопке «Применить». Существующие интерфейсы на роутере не удаляются: для нового сервера автоматически подбирается свободный интерфейс.</p>
             <form id="wg-generate-form" class="grid-form">
-              <label>Желаемое имя интерфейса (ID)
-                <input id="wg-gen-name" value="Wireguard0" placeholder="Wireguard0" required autocomplete="off">
+              <label>Название сервера (отображается в интерфейсе)
+                <input id="wg-gen-display-name" value="WireGuard" placeholder="Например, Домашний VPN" required autocomplete="off">
               </label>
               <label>Address сервера (CIDR)
                 <input id="wg-gen-address" value="10.8.0.1/24" placeholder="10.8.0.1/24" required autocomplete="off">
@@ -93,6 +101,7 @@
                 <input id="wg-gen-allowed" value="0.0.0.0/0, ::/0" required autocomplete="off">
               </label>
               <button type="submit" id="wg-gen-submit">Создать сервер</button>
+              <button type="button" id="wg-gen-cancel" class="secondary hidden">Отмена</button>
             </form>
           </div>
 
@@ -103,15 +112,15 @@
               <div class="actions-row">
                 <button type="button" id="wg-apply-btn" class="primary-action">Применить на роутере</button>
                 <button type="button" id="wg-download-server" class="secondary">Скачать конфиг сервера (.conf)</button>
-                <button type="button" id="wg-toggle-generator" class="secondary">Создать новый сервер через генератор</button>
-                <button type="button" id="wg-delete-server" class="danger">Удалить настройки сервера</button>
+                <button type="button" id="wg-toggle-generator" class="secondary">Создать ещё один сервер</button>
+                <button type="button" id="wg-delete-server" class="danger">Удалить сервер</button>
               </div>
             </div>
 
             <h3>Настройки сервера</h3>
             <form id="wg-settings-form" class="grid-form">
-              <label>Имя интерфейса (ID)
-                <input id="wg-edit-name" readonly autocomplete="off">
+              <label>Название сервера (отображается в интерфейсе)
+                <input id="wg-edit-display-name" required autocomplete="off">
               </label>
               <label>Address сервера (CIDR)
                 <input id="wg-edit-address" required autocomplete="off">

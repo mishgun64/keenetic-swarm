@@ -9,11 +9,15 @@ pip-зависимостей (только stdlib), упакованный в Do
 - **Роутеры**: добавление по IP (логин/пароль администратора Keenetic),
   удаление. При удалении роутера связанные с ним локальные настройки,
   конфиги AmneziaWG и назначения в группах очищаются.
-- **WireGuard-сервер для каждого роутера**:
-  - сначала в интерфейсе выбирается роутер, затем открываются настройки
-    именно этого роутера;
-  - генератор нового сервера (Address, ListenPort, Endpoint, DNS,
-    AllowedIPs) с генерацией ключей Curve25519/X25519 локально на LXC;
+- **WireGuard-серверы роутеров**:
+  - у каждого роутера может быть несколько WireGuard-серверов;
+  - сначала в интерфейсе выбирается роутер, затем показывается список его
+    серверов и открываются настройки выбранного сервера;
+  - у каждого сервера есть отображаемое в веб-интерфейсе название (не
+    техническое имя интерфейса); техническое имя интерфейса на роутере
+    подбирается автоматически и в веб-интерфейсе не показывается;
+  - генератор нового сервера (название, Address, ListenPort, Endpoint,
+    DNS, AllowedIPs) с генерацией ключей Curve25519/X25519 локально на LXC;
   - управление пирами: добавление (авто-выделение IP из сети сервера,
     PresharedKey, PersistentKeepalive), удаление, таблица пиров;
   - скачивание `.conf` пира и сервера, QR-код клиентского подключения;
@@ -22,9 +26,9 @@ pip-зависимостей (только stdlib), упакованный в Do
     «Применить» изменения хранятся только локально и помечаются как
     неприменённые;
   - существующие интерфейсы на роутере не удаляются: при первом
-    применении проверяется список интерфейсов и выбирается свободное имя
-    (`WireguardN`), а при повторном применении обновляется созданный
-    приложением интерфейс.
+    применении сервера проверяется список интерфейсов и выбирается
+    свободное имя (`WireguardN`), а при повторном применении обновляется
+    созданный приложением интерфейс.
 - **Серверы AmneziaWG 3.1 (удалённые VPN-серверы)**:
   - отдельная вкладка; добавляются серверы с именами (например `public`,
     `private`, `reserve`);
@@ -67,8 +71,9 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 Файлы состояния (права 0600, каталоги 0700):
 
 - `routers.json` — роутеры с логинами/паролями;
-- `wg-servers/<router_id>.json` — WireGuard-сервер конкретного роутера,
-  его ключи и ключи пиров;
+- `wg-servers/<router_id>.json` — список WireGuard-серверов конкретного
+  роутера, их ключи и ключи пиров (старый формат с одним сервером
+  автоматически мигрирует при чтении);
 - `amnezia/servers.json` — серверы AmneziaWG 3.1, назначения роутеров,
   состояние переключателя;
 - `amnezia/configs/<server_id>/<router_id>.conf` — загруженные конфиги
@@ -89,14 +94,16 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | GET | `/api/state` | роутеры, WG-серверы, AmneziaWG-серверы, группы, список DoH |
 | POST | `/api/routers` | `{ip, name?, login, password}` |
 | DELETE | `/api/routers/<id>` | удалить роутер и связанные локальные данные |
-| POST | `/api/routers/<id>/wg-server/generate` | создать/заменить сервер генератором `{name, address, listen_port, endpoint, dns?, allowed_ips?, replace?}` |
-| POST | `/api/routers/<id>/wg-server/settings` | сохранить настройки сервера локально |
-| DELETE | `/api/routers/<id>/wg-server` | удалить локальные настройки сервера |
-| POST | `/api/routers/<id>/wg-server/peers` | добавить пира `{name, allowed_ip?, persistent_keepalive?, use_preshared_key?}` |
-| DELETE | `/api/routers/<id>/wg-server/peers/<pid>` | удалить пира |
-| GET | `/api/routers/<id>/wg-server/peers/<pid>/config` | скачать `.conf` пира |
-| GET | `/api/routers/<id>/wg-server/config` | скачать `.conf` сервера |
-| POST | `/api/routers/<id>/wg-server/apply` | применить сервер на роутере |
+| GET | `/api/routers/<id>/wg-servers` | список WireGuard-серверов роутера |
+| POST | `/api/routers/<id>/wg-servers/generate` | создать сервер генератором `{display_name, address, listen_port, endpoint, dns?, allowed_ips?}` |
+| GET | `/api/routers/<id>/wg-servers/<sid>` | получить сервер |
+| POST | `/api/routers/<id>/wg-servers/<sid>/settings` | сохранить настройки сервера локально, включая `display_name` |
+| DELETE | `/api/routers/<id>/wg-servers/<sid>` | удалить локальные настройки сервера |
+| POST | `/api/routers/<id>/wg-servers/<sid>/peers` | добавить пира `{name, allowed_ip?, persistent_keepalive?, use_preshared_key?}` |
+| DELETE | `/api/routers/<id>/wg-servers/<sid>/peers/<pid>` | удалить пира |
+| GET | `/api/routers/<id>/wg-servers/<sid>/peers/<pid>/config` | скачать `.conf` пира |
+| GET | `/api/routers/<id>/wg-servers/<sid>/config` | скачать `.conf` сервера |
+| POST | `/api/routers/<id>/wg-servers/<sid>/apply` | применить сервер на роутере |
 | POST | `/api/amnezia/servers` | добавить сервер `{name, router_ids?}` |
 | DELETE | `/api/amnezia/servers/<sid>` | удалить сервер (при включённом — снять с роутеров) |
 | POST | `/api/amnezia/servers/<sid>/routers` | назначить роутер `{router_id}` |

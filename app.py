@@ -3,10 +3,11 @@
 
 Возможности:
   * добавление/удаление роутеров (IP, логин/пароль администратора);
-  * WireGuard-сервер для каждого роутера: генератор нового сервера,
-    редактирование настроек, пиры (добавление/удаление), выгрузка .conf,
-    QR-код клиентского конфига, применение конфигурации на выбранном роутере
-    по кнопке «Применить»;
+  * несколько WireGuard-серверов для каждого роутера: генератор нового
+    сервера, отображаемое название сервера в веб-интерфейсе, редактирование
+    настроек, пиры (добавление/удаление), выгрузка .conf, QR-код клиентского
+    конфига, применение конфигурации на выбранном роутере по кнопке
+    «Применить»;
   * серверы AmneziaWG 3.1 (VPN-подключения к удалённым серверам):
     добавление серверов, назначение роутеров, отдельный .conf для каждого
     роутера, имя подключения и имя пира из названия сервера, переключатель
@@ -26,14 +27,16 @@ KEENETIC_UI_PASSWORD.
   GET    /api/state                          всё состояние (без секретов)
   POST   /api/routers                        добавить роутер {ip, name?, login, password}
   DELETE /api/routers/<id>                   удалить роутер
-  POST   /api/routers/<id>/wg-server/generate  создать/заменить сервер генератором
-  POST   /api/routers/<id>/wg-server/settings  сохранить настройки сервера (локально)
-  DELETE /api/routers/<id>/wg-server         удалить локальные настройки сервера
-  POST   /api/routers/<id>/wg-server/peers   добавить пира
-  DELETE /api/routers/<id>/wg-server/peers/<pid>
-  GET    /api/routers/<id>/wg-server/peers/<pid>/config  скачать .conf пира
-  GET    /api/routers/<id>/wg-server/config  скачать .conf сервера
-  POST   /api/routers/<id>/wg-server/apply   применить сервер на роутере
+  GET    /api/routers/<id>/wg-servers        список серверов роутера
+  POST   /api/routers/<id>/wg-servers/generate  создать сервер генератором
+  GET    /api/routers/<id>/wg-servers/<sid>  один сервер
+  POST   /api/routers/<id>/wg-servers/<sid>/settings  сохранить настройки сервера (локально)
+  DELETE /api/routers/<id>/wg-servers/<sid>  удалить локальные настройки сервера
+  POST   /api/routers/<id>/wg-servers/<sid>/peers   добавить пира
+  DELETE /api/routers/<id>/wg-servers/<sid>/peers/<pid>
+  GET    /api/routers/<id>/wg-servers/<sid>/peers/<pid>/config  скачать .conf пира
+  GET    /api/routers/<id>/wg-servers/<sid>/config  скачать .conf сервера
+  POST   /api/routers/<id>/wg-servers/<sid>/apply   применить сервер на роутере
   POST   /api/amnezia/servers                добавить сервер AmneziaWG {name, router_ids?}
   DELETE /api/amnezia/servers/<sid>          удалить сервер
   POST   /api/amnezia/servers/<sid>/routers  назначить роутер
@@ -71,7 +74,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_SERVERS_DIR = DATA_DIR / "wg-servers"
@@ -540,11 +543,8 @@ def wg_server_path(router_id):
     return WG_SERVERS_DIR / f"{router_id}.json"
 
 
-def load_wg_server(router_id):
-    if not ID_RE.match(router_id or ""):
-        return None
-    data = load_json_file(wg_server_path(router_id), None)
-    if not isinstance(data, dict):
+def normalize_loaded_wg_server(router_id, item):
+    if not isinstance(item, dict):
         return None
     required = (
         "router_id",
@@ -558,16 +558,71 @@ def load_wg_server(router_id):
         "public_key",
         "peers",
     )
-    if any(key not in data for key in required) or not isinstance(data.get("peers"), list):
-        log.error("Некорректная структура %s", wg_server_path(router_id))
+    if any(key not in item for key in required) or not isinstance(item.get("peers"), list):
         return None
-    if data.get("router_id") != router_id:
+    if item.get("router_id") != router_id:
         return None
-    return data
+    server = dict(item)
+    if not ID_RE.match(str(server.get("id") or "")):
+        server["id"] = uuid.uuid4().hex[:12]
+    if not str(server.get("display_name") or "").strip():
+        server["display_name"] = server.get("name") or "WireGuard"
+    if not str(server.get("name") or "").strip():
+        server["name"] = "Wireguard0"
+    return server
 
 
-def save_wg_server(server):
-    atomic_write_json(wg_server_path(server["router_id"]), server, mode=0o600)
+def load_wg_servers(router_id):
+    if not ID_RE.match(router_id or ""):
+        return []
+    path = wg_server_path(router_id)
+    data = load_json_file(path, None)
+    if data is None:
+        return []
+    if isinstance(data, dict) and isinstance(data.get("servers"), list):
+        raw_servers = data["servers"]
+        migrated = False
+    elif isinstance(data, dict) and data.get("router_id") == router_id:
+        # Старый формат: один сервер на файл роутера.
+        raw_servers = [data]
+        migrated = True
+    else:
+        log.error("Некорректная структура %s", path)
+        return []
+
+    servers = []
+    seen_ids = set()
+    had_invalid = False
+    for item in raw_servers:
+        server = normalize_loaded_wg_server(router_id, item)
+        if server is None:
+            log.error("Пропущена некорректная запись WireGuard-сервера в %s", path)
+            had_invalid = True
+            continue
+        if server["id"] in seen_ids:
+            server["id"] = uuid.uuid4().hex[:12]
+        seen_ids.add(server["id"])
+        if server != item:
+            migrated = True
+        servers.append(server)
+
+    if migrated and not had_invalid:
+        try:
+            save_wg_servers(router_id, servers)
+        except OSError:
+            log.exception("Не удалось сохранить мигрированные настройки %s", path)
+    return servers
+
+
+def save_wg_servers(router_id, servers):
+    atomic_write_json(wg_server_path(router_id), {"servers": servers}, mode=0o600)
+
+
+def find_wg_server(servers, server_id):
+    for server in servers:
+        if server.get("id") == server_id:
+            return server
+    return None
 
 
 def public_peer(peer):
@@ -583,9 +638,11 @@ def public_peer(peer):
 
 
 def public_wg_server(server):
+    display_name = server.get("display_name") or server.get("name") or "WireGuard"
     return {
+        "id": server["id"],
         "router_id": server["router_id"],
-        "name": server["name"],
+        "display_name": display_name,
         "address": server["address"],
         "listen_port": server["listen_port"],
         "endpoint": server["endpoint"],
@@ -595,9 +652,8 @@ def public_wg_server(server):
         "created": server.get("created", ""),
         "updated": server.get("updated", ""),
         "applied_at": server.get("applied_at", ""),
-        "applied_interface_id": server.get("applied_interface_id", ""),
         "dirty": bool(server.get("dirty", True)),
-        "config_filename": f"{safe_filename(server['name'], 'wg-server')}.conf",
+        "config_filename": f"{safe_filename(display_name, 'wg-server')}.conf",
         "peers": [public_peer(peer) for peer in server["peers"]],
     }
 
@@ -691,17 +747,19 @@ def normalize_peer_allowed_ip(value, server, skip_peer_id=None):
 
 
 def build_wg_server(router_id, data, existing=None):
+    raw_display = data.get("display_name")
+    if raw_display in (None, ""):
+        raw_display = data.get("title")
     if existing is not None:
-        raw_name = data.get("name")
-        if raw_name not in (None, "") and str(raw_name).strip() != existing["name"]:
-            raise ApiError(
-                400,
-                "Имя интерфейса нельзя изменить у созданного сервера — "
-                "создайте новый сервер через генератор",
-            )
         name = existing["name"]
+        if raw_display in (None, ""):
+            raw_display = existing.get("display_name") or existing["name"]
+        display_name = normalize_label(raw_display, "название сервера", max_len=80)
     else:
         name = normalize_interface_name(data.get("name"), "Wireguard0")
+        if raw_display in (None, ""):
+            raw_display = data.get("name") or "WireGuard"
+        display_name = normalize_label(raw_display, "название сервера", max_len=80)
     address = normalize_server_address(data.get("address"))
     listen_port = normalize_listen_port(data.get("listen_port"))
     endpoint = normalize_endpoint(data.get("endpoint"))
@@ -733,7 +791,9 @@ def build_wg_server(router_id, data, existing=None):
     if existing is None:
         private_raw, public_raw = generate_wg_keypair()
         return {
+            "id": uuid.uuid4().hex[:12],
             "router_id": router_id,
+            "display_name": display_name,
             "name": name,
             "address": address,
             "listen_port": listen_port,
@@ -754,6 +814,7 @@ def build_wg_server(router_id, data, existing=None):
     updated = dict(existing)
     updated.update(
         {
+            "display_name": display_name,
             "name": name,
             "address": address,
             "listen_port": listen_port,
@@ -1345,7 +1406,7 @@ def apply_wg_server_to_router(router, server):
     payload = {
         "interface": {
             name: {
-                "description": f"WireGuard server {name}",
+                "description": f"WireGuard server {server.get('display_name') or name}",
                 "security-level": {"private": True},
                 "wireguard": {
                     "listen-port": {"port": server["listen_port"]},
@@ -1748,8 +1809,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 3 and method == "DELETE":
                 self._delete_router(router_id)
                 return
-            if len(parts) >= 4 and parts[3] == "wg-server":
-                self._route_wg_server(method, router_id, parts[4:])
+            if len(parts) >= 4 and parts[3] == "wg-servers":
+                self._route_wg_servers(method, router_id, parts[4:])
                 return
 
         # /api/amnezia/servers/...
@@ -1764,39 +1825,45 @@ class Handler(BaseHTTPRequestHandler):
 
         raise ApiError(404, "Не найдено")
 
-    def _route_wg_server(self, method, router_id, rest):
+    def _route_wg_servers(self, method, router_id, rest):
         if not rest:
             if method == "GET":
-                self._get_wg_server(router_id)
+                self._list_wg_servers(router_id)
                 return
-            if method == "POST":
-                self._update_wg_server(router_id)
-                return
-            if method == "DELETE":
-                self._delete_wg_server(router_id)
-                return
-        action = rest[0]
-        if action == "generate" and len(rest) == 1 and method == "POST":
+            raise ApiError(404, "Не найдено")
+        if rest[0] == "generate" and len(rest) == 1 and method == "POST":
             self._generate_wg_server(router_id)
             return
-        if action == "settings" and len(rest) == 1 and method == "POST":
-            self._update_wg_server(router_id)
+        server_id = rest[0]
+        if not ID_RE.match(server_id or ""):
+            raise ApiError(400, "Некорректный ID WireGuard-сервера")
+        tail = rest[1:]
+        if not tail:
+            if method == "GET":
+                self._get_wg_server(router_id, server_id)
+                return
+            if method == "DELETE":
+                self._delete_wg_server(router_id, server_id)
+                return
+        action = tail[0]
+        if action == "settings" and len(tail) == 1 and method == "POST":
+            self._update_wg_server(router_id, server_id)
             return
-        if action == "apply" and len(rest) == 1 and method == "POST":
-            self._apply_wg_server(router_id)
+        if action == "apply" and len(tail) == 1 and method == "POST":
+            self._apply_wg_server(router_id, server_id)
             return
-        if action == "config" and len(rest) == 1 and method == "GET":
-            self._download_wg_server_config(router_id)
+        if action == "config" and len(tail) == 1 and method == "GET":
+            self._download_wg_server_config(router_id, server_id)
             return
         if action == "peers":
-            if len(rest) == 1 and method == "POST":
-                self._add_wg_peer(router_id)
+            if len(tail) == 1 and method == "POST":
+                self._add_wg_peer(router_id, server_id)
                 return
-            if len(rest) == 2 and method == "DELETE":
-                self._delete_wg_peer(router_id, rest[1])
+            if len(tail) == 2 and method == "DELETE":
+                self._delete_wg_peer(router_id, server_id, tail[1])
                 return
-            if len(rest) == 3 and rest[2] == "config" and method == "GET":
-                self._download_wg_peer_config(router_id, rest[1])
+            if len(tail) == 3 and tail[2] == "config" and method == "GET":
+                self._download_wg_peer_config(router_id, server_id, tail[1])
                 return
         raise ApiError(404, "Не найдено")
 
@@ -1877,8 +1944,9 @@ class Handler(BaseHTTPRequestHandler):
             routers = load_routers()
             wg_servers = {}
             for router in routers:
-                server = load_wg_server(router["id"])
-                wg_servers[router["id"]] = public_wg_server(server) if server else None
+                wg_servers[router["id"]] = [
+                    public_wg_server(server) for server in load_wg_servers(router["id"])
+                ]
             amnezia = [public_amnezia_server(s) for s in load_amnezia()["servers"]]
             groups = [public_group(g) for g in load_groups()["groups"]]
         self._json(
@@ -1978,98 +2046,142 @@ class Handler(BaseHTTPRequestHandler):
         log.info("Удалён роутер %s (%s)", target.get("name") or target["ip"], target["ip"])
         self._json(200, {"ok": True})
 
-    #------------------------------------WireGuard-сервер------------------------------------
+    #------------------------------------WireGuard-серверы------------------------------------
 
-    def _get_wg_server(self, router_id):
+    def _list_wg_servers(self, router_id):
         require_router(router_id)
         with STATE_LOCK:
-            server = load_wg_server(router_id)
-        self._json(
-            200,
-            {
-                "configured": server is not None,
-                "server": public_wg_server(server) if server is not None else None,
-            },
-        )
+            servers = load_wg_servers(router_id)
+        self._json(200, {"servers": [public_wg_server(server) for server in servers]})
+
+    def _get_wg_server(self, router_id, server_id):
+        require_router(router_id)
+        with STATE_LOCK:
+            server = find_wg_server(load_wg_servers(router_id), server_id)
+        if server is None:
+            raise ApiError(404, "WireGuard-сервер не найден")
+        self._json(200, {"server": public_wg_server(server)})
 
     def _generate_wg_server(self, router_id):
         require_router(router_id)
         data = self._read_json()
         with STATE_LOCK:
-            existing = load_wg_server(router_id)
-            if existing is not None and not data.get("replace"):
+            servers = load_wg_servers(router_id)
+            server = build_wg_server(router_id, data, existing=None)
+            display_name = server["display_name"]
+            if any(
+                (item.get("display_name") or "").lower() == display_name.lower()
+                for item in servers
+            ):
                 raise ApiError(
                     409,
-                    "Для этого роутера уже настроен WireGuard-сервер. "
-                    "Подтвердите замену (replace=true), чтобы создать новый через генератор.",
+                    f"WireGuard-сервер с названием «{display_name}» уже существует у этого роутера",
                 )
-            server = build_wg_server(router_id, data, existing=None)
-            save_wg_server(server)
-        log.info("Сгенерирован WireGuard-сервер %s для роутера %s", server["name"], router_id)
+            servers.append(server)
+            save_wg_servers(router_id, servers)
+        log.info(
+            "Сгенерирован WireGuard-сервер «%s» для роутера %s",
+            server["display_name"],
+            router_id,
+        )
         self._json(201, {"server": public_wg_server(server)})
 
-    def _update_wg_server(self, router_id):
+    def _update_wg_server(self, router_id, server_id):
         require_router(router_id)
         data = self._read_json()
         with STATE_LOCK:
-            existing = load_wg_server(router_id)
+            servers = load_wg_servers(router_id)
+            existing = find_wg_server(servers, server_id)
             if existing is None:
-                raise ApiError(404, "Для этого роутера ещё не создан WireGuard-сервер")
+                raise ApiError(404, "WireGuard-сервер не найден")
             server = build_wg_server(router_id, data, existing=existing)
-            save_wg_server(server)
-        log.info("Сохранены настройки WireGuard-сервера %s для роутера %s", server["name"], router_id)
+            display_name = server["display_name"]
+            if any(
+                item.get("id") != server_id
+                and (item.get("display_name") or "").lower() == display_name.lower()
+                for item in servers
+            ):
+                raise ApiError(
+                    409,
+                    f"WireGuard-сервер с названием «{display_name}» уже существует у этого роутера",
+                )
+            servers = [
+                server if item.get("id") == server_id else item for item in servers
+            ]
+            save_wg_servers(router_id, servers)
+        log.info(
+            "Сохранены настройки WireGuard-сервера «%s» для роутера %s",
+            server["display_name"],
+            router_id,
+        )
         self._json(200, {"server": public_wg_server(server)})
 
-    def _delete_wg_server(self, router_id):
+    def _delete_wg_server(self, router_id, server_id):
         require_router(router_id)
         with STATE_LOCK:
-            path = wg_server_path(router_id)
-            if not path.is_file():
-                raise ApiError(404, "Для этого роутера ещё не создан WireGuard-сервер")
-            path.unlink()
-        log.info("Удалены локальные настройки WireGuard-сервера роутера %s", router_id)
+            servers = load_wg_servers(router_id)
+            remaining = [item for item in servers if item.get("id") != server_id]
+            if len(remaining) == len(servers):
+                raise ApiError(404, "WireGuard-сервер не найден")
+            save_wg_servers(router_id, remaining)
+        log.info(
+            "Удалены локальные настройки WireGuard-сервера %s роутера %s",
+            server_id,
+            router_id,
+        )
         self._json(200, {"ok": True})
 
-    def _add_wg_peer(self, router_id):
+    def _add_wg_peer(self, router_id, server_id):
         require_router(router_id)
         data = self._read_json()
         with STATE_LOCK:
-            server = load_wg_server(router_id)
+            servers = load_wg_servers(router_id)
+            server = find_wg_server(servers, server_id)
             if server is None:
-                raise ApiError(400, "Сначала создайте WireGuard-сервер для этого роутера")
+                raise ApiError(404, "WireGuard-сервер не найден")
             peer = add_peer_to_server(server, data)
-            save_wg_server(server)
-        log.info("Добавлен пир %s (%s) на сервер %s", peer["name"], peer["allowed_ip"], server["name"])
+            save_wg_servers(router_id, servers)
+        log.info(
+            "Добавлен пир %s (%s) на сервер «%s»",
+            peer["name"],
+            peer["allowed_ip"],
+            server.get("display_name") or server["name"],
+        )
         self._json(201, {"peer": public_peer(peer), "server": public_wg_server(server)})
 
     def _validate_peer_id(self, peer_id):
         if not ID_RE.match(peer_id or ""):
             raise ApiError(400, "Некорректный ID пира")
 
-    def _delete_wg_peer(self, router_id, peer_id):
+    def _delete_wg_peer(self, router_id, server_id, peer_id):
         require_router(router_id)
         self._validate_peer_id(peer_id)
         with STATE_LOCK:
-            server = load_wg_server(router_id)
+            servers = load_wg_servers(router_id)
+            server = find_wg_server(servers, server_id)
             if server is None:
-                raise ApiError(404, "WireGuard-сервер не настроен")
+                raise ApiError(404, "WireGuard-сервер не найден")
             peer = find_peer(server, peer_id)
             if peer is None:
                 raise ApiError(404, "Пир не найден")
             server["peers"] = [p for p in server["peers"] if p.get("id") != peer_id]
             server["updated"] = now_iso()
             server["dirty"] = True
-            save_wg_server(server)
-        log.info("Удалён пир %s с сервера %s", peer["name"], server["name"])
+            save_wg_servers(router_id, servers)
+        log.info(
+            "Удалён пир %s с сервера «%s»",
+            peer["name"],
+            server.get("display_name") or server["name"],
+        )
         self._json(200, {"ok": True, "server": public_wg_server(server)})
 
-    def _download_wg_peer_config(self, router_id, peer_id):
+    def _download_wg_peer_config(self, router_id, server_id, peer_id):
         require_router(router_id)
         self._validate_peer_id(peer_id)
         with STATE_LOCK:
-            server = load_wg_server(router_id)
+            server = find_wg_server(load_wg_servers(router_id), server_id)
             if server is None:
-                raise ApiError(404, "WireGuard-сервер не настроен")
+                raise ApiError(404, "WireGuard-сервер не найден")
             peer = find_peer(server, peer_id)
             if peer is None:
                 raise ApiError(404, "Пир не найден")
@@ -2085,14 +2197,15 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
 
-    def _download_wg_server_config(self, router_id):
+    def _download_wg_server_config(self, router_id, server_id):
         require_router(router_id)
         with STATE_LOCK:
-            server = load_wg_server(router_id)
+            server = find_wg_server(load_wg_servers(router_id), server_id)
             if server is None:
-                raise ApiError(404, "WireGuard-сервер не настроен")
+                raise ApiError(404, "WireGuard-сервер не найден")
             content = build_server_conf(server)
-        filename = f"{safe_filename(server['name'], 'wg-server')}.conf"
+        display_name = server.get("display_name") or server["name"]
+        filename = f"{safe_filename(display_name, 'wg-server')}.conf"
         self._send(
             200,
             content,
@@ -2103,13 +2216,14 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
 
-    def _apply_wg_server(self, router_id):
+    def _apply_wg_server(self, router_id, server_id):
         router = require_router(router_id)
         with STATE_LOCK:
-            server = load_wg_server(router_id)
+            server = find_wg_server(load_wg_servers(router_id), server_id)
         if server is None:
-            raise ApiError(404, "Для этого роутера ещё не создан WireGuard-сервер")
+            raise ApiError(404, "WireGuard-сервер не найден")
 
+        server_label = server.get("display_name") or server["name"]
         result = {"router_id": router["id"], "router_name": router.get("name") or router["ip"],
                   "router_ip": router["ip"], "ok": False, "output": ""}
         applied_interface_id = ""
@@ -2126,14 +2240,20 @@ class Handler(BaseHTTPRequestHandler):
                 result["output"] = str(exc)
         if result["ok"]:
             with STATE_LOCK:
-                current = load_wg_server(router_id)
+                servers = load_wg_servers(router_id)
+                current = find_wg_server(servers, server_id)
                 if current is not None:
                     current["applied_at"] = now_iso()
                     current["applied_interface_id"] = applied_interface_id
                     current["applied_peer_keys"] = applied_peer_keys
                     current["dirty"] = False
-                    save_wg_server(current)
-        self._json(200, {"ok": result["ok"], "results": [result]})
+                    save_wg_servers(router_id, servers)
+        self._json(200, {
+            "ok": result["ok"],
+            "server_id": server_id,
+            "server_name": server_label,
+            "results": [result],
+        })
 
     #------------------------------------AmneziaWG 3.1------------------------------------
 

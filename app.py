@@ -1883,6 +1883,7 @@ class Handler(BaseHTTPRequestHandler):
             200,
             {
                 "routers": [public_router(r) for r in routers],
+                "configs": [],
                 "wg_servers": wg_servers,
                 "amnezia_servers": amnezia,
                 "groups": groups,

@@ -2211,47 +2211,45 @@ def rebuild_dns_proxy_without(client, drop_groups):
 
 
 def reset_domain_list_groups(client):
+    """Удаляет все старые списки-domain-listN и их DNS-маршруты перед установкой новых."""
     groups = get_domain_list_groups(client)
-    stale = [
+    routes = [
         r for r in get_group_routes(client) if DOMAIN_GROUP_NAME_RE.match(r["group"])
     ]
-    if not groups and not stale:
+    if not groups and not routes:
         return ""
     output = []
-    if groups:
-        output.append(
-            "Удалены старые группы доменов: " + ", ".join(groups)
-        )
-        rci_send_quiet(client, [f"no object-group fqdn {name}" for name in groups])
-        left = get_domain_list_groups(client)
-        if left:
-            failed = False
-            for name in left:
-                if not remove_group_routes(client, name):
-                    failed = True
-                    break
-            if not failed:
-                rci_send_quiet(
-                    client, [f"no object-group fqdn {name}" for name in left]
-                )
-    stale = [
+
+    # 1) Сначала убираем все старые маршруты DNS.
+    for group_name in sorted({route["group"] for route in routes}):
+        if remove_group_routes(client, group_name):
+            output.append(f"Удалён старый маршрут DNS {group_name}")
+    routes = [
         r for r in get_group_routes(client) if DOMAIN_GROUP_NAME_RE.match(r["group"])
     ]
-    if stale:
-        drop_groups = sorted({route["group"] for route in stale})
+    if routes:
+        drop_groups = sorted({route["group"] for route in routes})
         output.append(
             "Пересобрана секция dns-proxy без старых маршрутов: "
             + ", ".join(drop_groups)
         )
         rebuild_dns_proxy_without(client, set(drop_groups))
-        stale = [
-            r for r in get_group_routes(client) if DOMAIN_GROUP_NAME_RE.match(r["group"])
+        routes = [
+            r
+            for r in get_group_routes(client)
+            if DOMAIN_GROUP_NAME_RE.match(r["group"])
         ]
-        if stale:
+        if routes:
             raise RciError(
                 "Не удалось удалить маршруты DNS старых списков: "
-                + ", ".join(sorted({r["group"] for r in stale}))
+                + ", ".join(sorted({route["group"] for route in routes}))
             )
+
+    # 2) Затем удаляем все старые группы объектов списков.
+    groups = get_domain_list_groups(client)
+    if groups:
+        output.append("Удалены старые группы доменов: " + ", ".join(groups))
+        rci_send_quiet(client, [f"no object-group fqdn {name}" for name in groups])
     left = get_domain_list_groups(client)
     if left:
         rci_send_quiet(client, [f"no object-group fqdn {name}" for name in left])
@@ -2259,6 +2257,21 @@ def reset_domain_list_groups(client):
     if left:
         raise RciError(
             "Не удалось удалить старые группы доменов: " + ", ".join(left)
+        )
+
+    # 3) Проверяем, что на роутере не осталось старых списков и маршрутов.
+    left_routes = [
+        r for r in get_group_routes(client) if DOMAIN_GROUP_NAME_RE.match(r["group"])
+    ]
+    if left_routes:
+        raise RciError(
+            "На роутере остались старые маршруты DNS списков: "
+            + ", ".join(sorted({route["group"] for route in left_routes}))
+        )
+    left_groups = get_domain_list_groups(client)
+    if left_groups:
+        raise RciError(
+            "На роутере остались старые группы доменов: " + ", ".join(left_groups)
         )
     return "\n".join(output)
 

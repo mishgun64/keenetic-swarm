@@ -74,7 +74,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_SERVERS_DIR = DATA_DIR / "wg-servers"
@@ -1376,18 +1376,127 @@ def choose_free_interface_name(requested, interfaces):
     return f"{requested}{number}"
 
 
+def extract_interface_ipv4_networks(info):
+    """Извлекает IPv4-сети из записи /rci/show/interface."""
+    if not isinstance(info, dict):
+        return []
+    raw_pairs = []
+    default_mask = info.get("mask")
+
+    def collect(value, mask):
+        if isinstance(value, str):
+            raw_pairs.append((value, mask))
+        elif isinstance(value, list):
+            for item in value:
+                collect(item, mask)
+        elif isinstance(value, dict):
+            ip_value = value.get("address") or value.get("ip")
+            item_mask = value.get("mask") or mask
+            if ip_value:
+                raw_pairs.append((ip_value, item_mask))
+
+    for key in ("address", "ip", "addresses", "ip-address"):
+        if key in info:
+            collect(info.get(key), default_mask)
+
+    networks = []
+    seen = set()
+    for raw_addr, raw_mask in raw_pairs:
+        addr = str(raw_addr or "").strip()
+        mask = str(raw_mask or "").strip()
+        if not addr:
+            continue
+        try:
+            if "/" in addr:
+                iface = ipaddress.ip_interface(addr)
+            elif mask:
+                iface = ipaddress.ip_interface(f"{addr}/{mask}")
+            else:
+                iface = ipaddress.ip_interface(f"{addr}/32")
+        except ValueError:
+            continue
+        if iface.version != 4:
+            continue
+        network = iface.network
+        if network.is_unspecified:
+            continue
+        key = str(network)
+        if key not in seen:
+            seen.add(key)
+            networks.append(network)
+    return networks
+
+
+def find_interface_network_conflict(interfaces, target_network, ignore_names=()):
+    ignored = {str(name).lower() for name in ignore_names}
+    for name, info in interfaces.items():
+        if str(name).lower() in ignored:
+            continue
+        for network in extract_interface_ipv4_networks(info):
+            if target_network.overlaps(network):
+                return name, network
+    return None
+
+
+def find_wg_server_network_conflict(servers, address, skip_server_id=None):
+    try:
+        network = ipaddress.ip_interface(address).network
+    except ValueError:
+        return None
+    for item in servers:
+        if skip_server_id and item.get("id") == skip_server_id:
+            continue
+        try:
+            other_network = ipaddress.ip_interface(str(item.get("address") or "")).network
+        except ValueError:
+            continue
+        if network.overlaps(other_network):
+            return item, network, other_network
+    return None
+
+
 def apply_wg_server_to_router(router, server):
     client = RciClient(router)
     output = []
 
     interfaces = rci_get_interfaces(client)
     stored_id = server.get("applied_interface_id", "")
+    display_name = server.get("display_name") or server["name"]
+    expected_description = f"WireGuard server {display_name}"
     existing_id = ""
     if stored_id and stored_id in interfaces:
         info = interfaces.get(stored_id) or {}
         if str(info.get("type", "")).lower() == "wireguard":
             existing_id = stored_id
 
+    if not existing_id:
+        # Если прошлая попытка успела создать интерфейс, но не сохранила его ID
+        # в приложении, находим его по описанию и переиспользуем.
+        for iface_id, info in interfaces.items():
+            if not isinstance(info, dict):
+                continue
+            if str(info.get("type", "")).lower() != "wireguard":
+                continue
+            if str(info.get("description", "")).strip() == expected_description:
+                existing_id = iface_id
+                output.append(
+                    f"Найден существующий интерфейс этого сервера — обновляется без создания нового"
+                )
+                break
+
+    iface = ipaddress.ip_interface(server["address"])
+    target_network = iface.network
+    ignore_names = [existing_id] if existing_id else []
+    conflict = find_interface_network_conflict(interfaces, target_network, ignore_names)
+    if conflict is not None:
+        conflict_name, conflict_network = conflict
+        raise RciError(
+            f"Сеть {target_network} сервера «{display_name}» пересекается с сетью "
+            f"{conflict_network} интерфейса {conflict_name}. "
+            "Укажите другой Address сервера (другую подсеть) и примените снова."
+        )
+
+    created_new = False
     if existing_id:
         name = existing_id
         output.append(f"Обновляется существующий интерфейс {name} (без удаления)")
@@ -1400,74 +1509,90 @@ def apply_wg_server_to_router(router, server):
         else:
             output.append(f"Интерфейс {name} свободен")
         rci_create_interface(client, name)
+        created_new = True
         output.append(f"Создан новый интерфейс {name}")
 
-    iface = ipaddress.ip_interface(server["address"])
-    payload = {
-        "interface": {
-            name: {
-                "description": f"WireGuard server {server.get('display_name') or name}",
-                "security-level": {"private": True},
-                "wireguard": {
-                    "listen-port": {"port": server["listen_port"]},
-                },
-                "ip": {
-                    "address": {"address": str(iface.ip), "mask": str(iface.netmask)},
-                    "mtu": 1420,
-                    "tcp": {"adjust-mss": {"pmtu": True}},
-                },
+    current_keys = [peer["public_key"] for peer in server.get("peers", [])]
+    try:
+        payload = {
+            "interface": {
+                name: {
+                    "description": expected_description,
+                    "security-level": {"private": True},
+                    "wireguard": {
+                        "listen-port": {"port": server["listen_port"]},
+                    },
+                    "ip": {
+                        "address": {"address": str(iface.ip), "mask": str(iface.netmask)},
+                        "mtu": 1420,
+                        "tcp": {"adjust-mss": {"pmtu": True}},
+                    },
+                }
             }
         }
-    }
-    client.post_rci(payload, timeout=RCI_TIMEOUT)
-    client.post_rci(
-        {"interface": {name: {"wireguard": {"private-key": server["private_key"]}}}},
-        timeout=RCI_TIMEOUT,
-    )
-    output.append(
-        f"Настроен сервер: {iface.ip}/{iface.network.prefixlen}, порт {server['listen_port']}"
-    )
-
-    current_keys = [peer["public_key"] for peer in server.get("peers", [])]
-    previous_keys = server.get("applied_peer_keys") or []
-    for old_key in previous_keys:
-        if old_key in current_keys:
-            continue
+        client.post_rci(payload, timeout=RCI_TIMEOUT)
         client.post_rci(
-            {"interface": {name: {"wireguard": {"peer": [{"no": True, "key": old_key}]}}}},
-            tolerate=_is_missing_interface,
+            {"interface": {name: {"wireguard": {"private-key": server["private_key"]}}}},
             timeout=RCI_TIMEOUT,
         )
-        output.append("Удалён пир, исключённый из настроек сервера")
-
-    for peer in server.get("peers", []):
-        peer_iface = ipaddress.ip_interface(peer["allowed_ip"])
-        peer_payload = {
-            "key": peer["public_key"],
-            "allow-ips": [
-                {"address": str(peer_iface.ip), "mask": "255.255.255.255"}
-            ],
-            "comment": peer["name"],
-            "connect": True,
-        }
-        if peer.get("preshared_key"):
-            peer_payload["preshared-key"] = peer["preshared_key"]
-        client.post_rci(
-            {"interface": {name: {"wireguard": {"peer": [peer_payload]}}}},
-            timeout=RCI_TIMEOUT,
+        output.append(
+            f"Настроен сервер: {iface.ip}/{iface.network.prefixlen}, порт {server['listen_port']}"
         )
-        output.append(f"Добавлен пир {peer['name']} ({peer['allowed_ip']})")
 
-    try:
-        client.post_rci({"ip": {"nat": {"interface": name}}}, timeout=RCI_TIMEOUT)
-        output.append("Включён NAT для интерфейса сервера")
-    except RciError as exc:
-        output.append(f"Предупреждение: NAT не включён ({exc})")
+        previous_keys = server.get("applied_peer_keys") or []
+        for old_key in previous_keys:
+            if old_key in current_keys:
+                continue
+            client.post_rci(
+                {"interface": {name: {"wireguard": {"peer": [{"no": True, "key": old_key}]}}}},
+                tolerate=_is_missing_interface,
+                timeout=RCI_TIMEOUT,
+            )
+            output.append("Удалён пир, исключённый из настроек сервера")
 
-    client.post_rci({"interface": {name: {"up": True}}}, timeout=RCI_TIMEOUT)
-    output.append("Интерфейс поднят")
+        for peer in server.get("peers", []):
+            peer_iface = ipaddress.ip_interface(peer["allowed_ip"])
+            peer_payload = {
+                "key": peer["public_key"],
+                "allow-ips": [
+                    {"address": str(peer_iface.ip), "mask": "255.255.255.255"}
+                ],
+                "comment": peer["name"],
+                "connect": True,
+            }
+            if peer.get("preshared_key"):
+                peer_payload["preshared-key"] = peer["preshared_key"]
+            client.post_rci(
+                {"interface": {name: {"wireguard": {"peer": [peer_payload]}}}},
+                timeout=RCI_TIMEOUT,
+            )
+            output.append(f"Добавлен пир {peer['name']} ({peer['allowed_ip']})")
 
-    output.append(rci_save_config(client))
+        try:
+            client.post_rci({"ip": {"nat": {"interface": name}}}, timeout=RCI_TIMEOUT)
+            output.append("Включён NAT для интерфейса сервера")
+        except RciError as exc:
+            output.append(f"Предупреждение: NAT не включён ({exc})")
+
+        client.post_rci({"interface": {name: {"up": True}}}, timeout=RCI_TIMEOUT)
+        output.append("Интерфейс поднят")
+
+        output.append(rci_save_config(client))
+    except Exception as exc:
+        if created_new:
+            try:
+                rci_delete_interface(client, name)
+                output.append(
+                    f"Из-за ошибки созданный интерфейс {name} удалён с роутера"
+                )
+            except RciError as cleanup_exc:
+                output.append(
+                    f"Не удалось удалить созданный интерфейс {name}: {cleanup_exc}"
+                )
+        if isinstance(exc, RciError):
+            output.append(f"Ошибка применения: {exc}")
+            raise RciError("\n".join(output))
+        raise
     return name, current_keys, "\n".join(output)
 
 
@@ -2077,6 +2202,15 @@ class Handler(BaseHTTPRequestHandler):
                     409,
                     f"WireGuard-сервер с названием «{display_name}» уже существует у этого роутера",
                 )
+            conflict = find_wg_server_network_conflict(servers, server["address"])
+            if conflict is not None:
+                other, network, other_network = conflict
+                other_name = other.get("display_name") or other.get("name") or "?"
+                raise ApiError(
+                    409,
+                    f"Сеть {network} пересекается с сетью {other_network} "
+                    f"сервера «{other_name}» этого роутера. Укажите другой Address сервера.",
+                )
             servers.append(server)
             save_wg_servers(router_id, servers)
         log.info(
@@ -2104,6 +2238,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(
                     409,
                     f"WireGuard-сервер с названием «{display_name}» уже существует у этого роутера",
+                )
+            conflict = find_wg_server_network_conflict(
+                servers, server["address"], skip_server_id=server_id
+            )
+            if conflict is not None:
+                other, network, other_network = conflict
+                other_name = other.get("display_name") or other.get("name") or "?"
+                raise ApiError(
+                    409,
+                    f"Сеть {network} пересекается с сетью {other_network} "
+                    f"сервера «{other_name}» этого роутера. Укажите другой Address сервера.",
                 )
             servers = [
                 server if item.get("id") == server_id else item for item in servers

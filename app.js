@@ -229,10 +229,43 @@ function preserveCheckboxSelection(container, renderFn) {
 
 //------------------------------------WireGuard-серверы------------------------------------
 
+function parseWgIpv4Network(cidr) {
+  const match = String(cidr || '').trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
+  if (!match) return null;
+  const octets = match.slice(1, 5).map(Number);
+  const prefix = Number(match[5]);
+  if (octets.some((octet) => octet < 0 || octet > 255) || prefix < 0 || prefix > 32) return null;
+  const ip = ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0;
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  return { net: (ip & mask) >>> 0, mask: mask >>> 0, prefix };
+}
+
+function wgNetworksOverlap(left, right) {
+  if (!left || !right) return false;
+  const mask = left.prefix <= right.prefix ? left.mask : right.mask;
+  return ((left.net & mask) >>> 0) === ((right.net & mask) >>> 0);
+}
+
+function nextWgDefaultAddress(servers) {
+  const used = servers.map((item) => parseWgIpv4Network(item.address)).filter(Boolean);
+  for (let octet = 8; octet <= 254; octet += 1) {
+    const candidate = parseWgIpv4Network(`10.${octet}.0.1/24`);
+    if (!used.some((network) => wgNetworksOverlap(network, candidate))) {
+      return `10.${octet}.0.1/24`;
+    }
+  }
+  return '10.8.0.1/24';
+}
+
 function resetWgGenerator(server) {
-  $('#wg-gen-display-name').value = server?.display_name || 'WireGuard';
-  $('#wg-gen-address').value = server?.address || '10.8.0.1/24';
-  $('#wg-gen-port').value = server?.listen_port || 51820;
+  const servers = selectedWgRouterServers();
+  const usedPorts = new Set(servers.map((item) => Number(item.listen_port)));
+  let port = 51820;
+  while (usedPorts.has(port)) port += 1;
+  $('#wg-gen-display-name').value = server?.display_name
+    || (servers.length ? `WireGuard ${servers.length + 1}` : 'WireGuard');
+  $('#wg-gen-address').value = server?.address || nextWgDefaultAddress(servers);
+  $('#wg-gen-port').value = server?.listen_port || port;
   $('#wg-gen-endpoint').value = server?.endpoint || '';
   $('#wg-gen-dns').value = server?.dns || '1.1.1.1';
   $('#wg-gen-allowed').value = server?.allowed_ips || '0.0.0.0/0, ::/0';

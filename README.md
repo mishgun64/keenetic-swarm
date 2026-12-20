@@ -1,35 +1,51 @@
 # keenetic-swarm
 
-Веб-интерфейс для управления роутерами Keenetic через
-[gokeenapi](https://github.com/Noksa/gokeenapi).
-
-Приложение — один Python-процесс без pip-зависимостей (только stdlib), упакованный
-в Docker-образ. Бинарник `gokeenapi` копируется в образ из официального образа
-`noksa/gokeenapi` (версия пинится аргументом сборки `GOKEENAPI_IMAGE`).
+Веб-интерфейс для управления роутерами Keenetic через HTTP RCI API роутера
+(challenge/response-аутентификация). Приложение — один Python-процесс без
+pip-зависимостей (только stdlib), упакованный в Docker-образ.
 
 ## Возможности
 
-- **Роутеры**: добавление по IP (логин/пароль администратора Keenetic), удаление.
-- **WireGuard-конфиги** (`.conf`): загрузка, список (без приватных ключей),
-  удаление; файлы хранятся в `/data/wg/` (права 0600).
-- **Генератор WireGuard-конфигов**: создаёт клиентский `.conf` (Address, DNS,
-  PublicKey/PresharedKey сервера, Endpoint, AllowedIPs, PersistentKeepalive).
-  Пара ключей Curve25519/X25519 генерируется случайно на LXC на чистом Python
-  (stdlib); приватный ключ остаётся в файле, а публичный ключ клиента
-  показывается в таблице для добавления в `[Peer]` на VPN-сервере.
-- **WireGuard-сервер**: настройка (Address, ListenPort, Endpoint, DNS,
-  AllowedIPs), генерация ключей сервера, управление пирами (добавление с
-  авто-выделением IP и PresharedKey, удаление, список), скачивание `.conf`
-  сервера и клиентских `.conf` пиров, а также публикация конфига пира
-  в хранилище конфигов роутеров (кнопка «В конфиги роутеров»).
-- **Добавить WireGuard-подключение**: выбранный `.conf` и (необязательно) имя
-  интерфейса → `gokeenapi add-awg` на одном роутере или на всех сразу.
-- **Удалить WireGuard-подключение**: ID интерфейса (например `Wireguard0`) →
-  `gokeenapi exec interface <id> down` и `gokeenapi exec no interface <id>`
-  (отдельной команды удаления WG в gokeenapi нет).
-- **Интерфейсы роутера**: `gokeenapi show-interfaces --type Wireguard`.
-- **Цель применения**: конкретный роутер или «Все роутеры»; результат
-  возвращается по каждому роутеру.
+- **Роутеры**: добавление по IP (логин/пароль администратора Keenetic),
+  удаление. При удалении роутера связанные с ним локальные настройки,
+  конфиги AmneziaWG и назначения в группах очищаются.
+- **WireGuard-сервер для каждого роутера**:
+  - сначала в интерфейсе выбирается роутер, затем открываются настройки
+    именно этого роутера;
+  - генератор нового сервера (Address, ListenPort, Endpoint, DNS,
+    AllowedIPs) с генерацией ключей Curve25519/X25519 локально на LXC;
+  - управление пирами: добавление (авто-выделение IP из сети сервера,
+    PresharedKey, PersistentKeepalive), удаление, таблица пиров;
+  - скачивание `.conf` пира и сервера, QR-код клиентского подключения;
+  - кнопка **«Применить на роутере»**: сервер (интерфейс, ключ, порт,
+    адрес, пиры, NAT, up) отправляется на выбранный роутер. До нажатия
+    «Применить» изменения хранятся только локально и помечаются как
+    неприменённые.
+- **Серверы AmneziaWG 3.1 (удалённые VPN-серверы)**:
+  - отдельная вкладка; добавляются серверы с именами (например `public`,
+    `private`, `reserve`);
+  - для каждого сервера назначаются роутеры из числа добавленных;
+  - для каждого роутера загружается отдельный файл конфигурации
+    `*.conf` (поддерживаются параметры AmneziaWG 3.1 — конфиг
+    импортируется на роутер целиком);
+  - имя подключения (описание интерфейса) и имя пира (comment пира) на
+    роутере задаются из названия сервера;
+  - переключатель сервера включает/выключает подключение на всех
+    назначенных роутерах (при включении конфиг импортируется, включается
+    `ip global auto` и интерфейс поднимается; при выключении интерфейс
+    удаляется). Если при включении часть роутеров не применилась,
+    успешно применённые откатываются.
+- **Группы роутеров**:
+  - создание/редактирование групп, выбор роутеров;
+  - общие настройки: отключить IPv6 для всех интерфейсов; игнорировать
+    DNS интернет-провайдера; DoH-серверы (Google, Cloudflare, Quad9 —
+    один или несколько);
+  - кнопка **«Применить»** отправляет настройки на все роутеры группы.
+    При применении DoH все ранее установленные DoH-серверы на роутере
+    удаляются (`no dns-proxy https upstream`), затем добавляются только
+    выбранные.
+- **Результаты операций**: по каждому роутеру показывается статус и
+  вывод/ошибка.
 
 HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD`.
 Эндпоинт `/healthz` доступен без авторизации (Docker HEALTHCHECK).
@@ -42,14 +58,21 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | `KEENETIC_UI_PORT` | `8080` | порт HTTP |
 | `KEENETIC_UI_USER` | — | логин Basic Auth (обязателен) |
 | `KEENETIC_UI_PASSWORD` | — | пароль Basic Auth (обязателен) |
-| `KEENETIC_DATA_DIR` | `/data` | каталог состояния (`routers.json`, `wg/`, `tmp/`, `gokeenapi/`) |
-| `GOKEENAPI_BIN` | `gokeenapi` | путь к бинарнику gokeenapi |
+| `KEENETIC_DATA_DIR` | `/data` | каталог состояния |
 
-`routers.json` содержит логины/пароли роутеров (0600), `wg/*.conf` — приватные
-ключи WireGuard (0600), `wg-server/server.json` — настройки WireGuard-сервера и
-ключи его пиров (0600). Список/state в API/UI не возвращает пароли и приватные
-ключи; они попадают только в явно скачиваемые `.conf` сервера/пиров (под Basic
-Auth).
+Файлы состояния (права 0600, каталоги 0700):
+
+- `routers.json` — роутеры с логинами/паролями;
+- `wg-servers/<router_id>.json` — WireGuard-сервер конкретного роутера,
+  его ключи и ключи пиров;
+- `amnezia/servers.json` — серверы AmneziaWG 3.1, назначения роутеров,
+  состояние переключателя;
+- `amnezia/configs/<server_id>/<router_id>.conf` — загруженные конфиги
+  AmneziaWG (с приватными ключами);
+- `groups.json` — группы роутеров и их общие настройки.
+
+Список `/api/state` не возвращает пароли роутеров и приватные ключи.
+Приватные ключи входят только в явно скачиваемые `.conf` (под Basic Auth).
 
 ## HTTP API
 
@@ -59,22 +82,41 @@ Auth).
 |---|---|---|
 | GET | `/` | веб-интерфейс |
 | GET | `/healthz` | `200 ok` (без auth) |
-| GET | `/api/state` | роутеры (без паролей) и WG-конфиги |
+| GET | `/api/state` | роутеры, WG-серверы, AmneziaWG-серверы, группы, список DoH |
 | POST | `/api/routers` | `{ip, name?, login, password}` |
-| DELETE | `/api/routers/<id>` | удалить роутер |
-| POST | `/api/configs` | `{name?, content}` — загрузить `.conf` |
-| POST | `/api/configs/generate` | `{name?, address, dns?, peer_public_key, preshared_key?, endpoint, allowed_ips?, persistent_keepalive?}` — сгенерировать `.conf` |
-| DELETE | `/api/configs/<name>` | удалить `.conf` |
-| GET | `/api/server` | состояние WireGuard-сервера и пиров (без приватных ключей) |
-| POST | `/api/server` | создать/обновить сервер `{name?, address, listen_port?, endpoint, dns?, allowed_ips?}` |
-| GET | `/api/server/config` | скачать `.conf` сервера (с ключами) |
-| POST | `/api/server/peers` | добавить пира `{name, allowed_ip?, preshared_key?, use_preshared_key?, persistent_keepalive?}` |
-| DELETE | `/api/server/peers/<id>` | удалить пира |
-| GET | `/api/server/peers/<id>/config` | скачать клиентский `.conf` пира (с ключами) |
-| POST | `/api/server/peers/<id>/publish` | сохранить `.conf` пира в `/data/wg/<name>.conf` для роутеров |
-| GET | `/api/routers/<id>/interfaces?type=Wireguard` | список интерфейсов |
-| POST | `/api/actions/add-wg` | `{router: "all"\|<id>, config, interface_name?}` |
-| POST | `/api/actions/delete-wg` | `{router: "all"\|<id>, interface_id}` |
+| DELETE | `/api/routers/<id>` | удалить роутер и связанные локальные данные |
+| POST | `/api/routers/<id>/wg-server/generate` | создать/заменить сервер генератором `{name, address, listen_port, endpoint, dns?, allowed_ips?, replace?}` |
+| POST | `/api/routers/<id>/wg-server/settings` | сохранить настройки сервера локально |
+| DELETE | `/api/routers/<id>/wg-server` | удалить локальные настройки сервера |
+| POST | `/api/routers/<id>/wg-server/peers` | добавить пира `{name, allowed_ip?, persistent_keepalive?, use_preshared_key?}` |
+| DELETE | `/api/routers/<id>/wg-server/peers/<pid>` | удалить пира |
+| GET | `/api/routers/<id>/wg-server/peers/<pid>/config` | скачать `.conf` пира |
+| GET | `/api/routers/<id>/wg-server/config` | скачать `.conf` сервера |
+| POST | `/api/routers/<id>/wg-server/apply` | применить сервер на роутере |
+| POST | `/api/amnezia/servers` | добавить сервер `{name, router_ids?}` |
+| DELETE | `/api/amnezia/servers/<sid>` | удалить сервер (при включённом — снять с роутеров) |
+| POST | `/api/amnezia/servers/<sid>/routers` | назначить роутер `{router_id}` |
+| DELETE | `/api/amnezia/servers/<sid>/routers/<rid>` | убрать роутер |
+| POST | `/api/amnezia/servers/<sid>/routers/<rid>/config` | загрузить `.conf` `{content, filename?}` |
+| POST | `/api/amnezia/servers/<sid>/toggle` | включить/выключить `{enabled: true|false}` |
+| POST | `/api/groups` | создать группу `{name, router_ids, settings}` |
+| POST | `/api/groups/<gid>` | обновить группу |
+| DELETE | `/api/groups/<gid>` | удалить группу |
+| POST | `/api/groups/<gid>/apply` | применить настройки группы к роутерам |
+
+Формат `settings` группы:
+
+```json
+{
+  "disable_ipv6": true,
+  "ignore_isp_dns": true,
+  "doh_servers": [
+    "https://dns.google/dns-query",
+    "https://mozilla.cloudflare-dns.com/dns-query",
+    "https://dns.quad9.net/dns-query"
+  ]
+}
+```
 
 ## Сборка и запуск
 
@@ -99,4 +141,7 @@ CI — Woodpecker (`.woodpecker/keenetic_config.yml`): push в `main` с изм�
 ## Требования к роутеру
 
 - Установлен компонент **WireGuard VPN** в KeeneticOS.
+- Для AmneziaWG 3.1 — прошивка KeeneticOS с поддержкой AmneziaWG
+  (AWG-параметры конфига обрабатываются роутером при импорте).
+- Для DoH — установленный компонент DNS-over-HTTPS (`dns-https`).
 - Доступен локальный API/веб-интерфейс по `http://<ip>` для администратора.

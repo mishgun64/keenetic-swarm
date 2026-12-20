@@ -15,7 +15,7 @@ WORKDIR /app
 COPY --from=gokeenapi /opt/gokeenapi/gokeenapi /usr/local/bin/gokeenapi
 RUN chmod 0755 /usr/local/bin/gokeenapi
 
-COPY app.py index.html app.js style.css ./
+COPY app.py index.html app.js qrcode.js style.css ./
 
 ENV PYTHONUNBUFFERED=1 \
     TZ=Europe/Moscow \

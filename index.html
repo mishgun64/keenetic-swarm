@@ -9,186 +9,210 @@
 <body>
   <header>
     <h1>Keenetic Swarm</h1>
-    <p class="subtitle">Управление роутерами Keenetic через gokeenapi · WireGuard-подключения</p>
+    <p class="subtitle">Управление роутерами Keenetic · WireGuard-серверы · AmneziaWG 3.1 · группы настроек</p>
   </header>
 
+  <nav class="tabs" role="tablist" aria-label="Разделы">
+    <button type="button" class="tab-button active" data-tab="routers" role="tab" aria-selected="true">Роутеры</button>
+    <button type="button" class="tab-button" data-tab="wg" role="tab" aria-selected="false">WireGuard-серверы</button>
+    <button type="button" class="tab-button" data-tab="amnezia" role="tab" aria-selected="false">AmneziaWG 3.1</button>
+    <button type="button" class="tab-button" data-tab="groups" role="tab" aria-selected="false">Группы роутеров</button>
+  </nav>
+
   <main>
-    <section class="card">
-      <h2>Роутеры</h2>
-      <form id="router-form" class="grid-form">
-        <label>IP роутера
-          <input id="router-ip" name="ip" placeholder="192.168.2.1" required autocomplete="off">
-        </label>
-        <label>Имя (необязательно)
-          <input id="router-name" name="name" placeholder="Домашний" autocomplete="off">
-        </label>
-        <label>Логин администратора
-          <input id="router-login" name="login" placeholder="admin" required autocomplete="off">
-        </label>
-        <label>Пароль администратора
-          <input id="router-password" name="password" type="password" required autocomplete="new-password">
-        </label>
-        <button type="submit">Добавить роутер</button>
-      </form>
-      <div class="table-wrap">
-        <table id="routers-table">
-          <thead>
-            <tr><th>Имя</th><th>IP</th><th>Логин</th><th>Добавлен</th><th></th></tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
-      <p id="routers-empty" class="empty hidden">Роутеры ещё не добавлены.</p>
-    </section>
-
-    <section class="card">
-      <h2>WireGuard-конфиги</h2>
-      <p class="hint">Конфиги (.conf) хранятся на LXC и используются для добавления WireGuard-подключений на роутерах. Приватные ключи никогда не возвращаются в интерфейс.</p>
-      <form id="config-form" class="grid-form">
-        <label>Файл .conf
-          <input id="config-file" type="file" accept=".conf,text/plain" required>
-        </label>
-        <label>Имя конфига (необязательно)
-          <input id="config-name" name="name" placeholder="берётся из имени файла" autocomplete="off">
-        </label>
-        <button type="submit">Загрузить конфиг</button>
-      </form>
-      <div class="table-wrap">
-        <table id="configs-table">
-          <thead>
-            <tr><th>Имя</th><th>Адрес</th><th>PublicKey</th><th>Endpoint</th><th>Размер</th><th>Изменён</th><th></th></tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
-      <p id="configs-empty" class="empty hidden">WireGuard-конфиги ещё не загружены.</p>
-    </section>
-
-    <section class="card">
-      <h2>WireGuard-сервер</h2>
-      <p class="hint">Настройки WireGuard-сервера и его пиров хранятся на LXC. Ключи сервера и пиров генерируются локально; приватные ключи не показываются в интерфейсе, но входят в скачиваемые .conf.</p>
-      <form id="server-form" class="grid-form">
-        <label>Имя сервера
-          <input id="server-name" value="wg0" placeholder="wg0" required autocomplete="off">
-        </label>
-        <label>Address сервера (CIDR)
-          <input id="server-address" value="10.8.0.1/24" placeholder="10.8.0.1/24" required autocomplete="off">
-        </label>
-        <label>ListenPort
-          <input id="server-port" type="number" min="1" max="65535" value="51820" required autocomplete="off">
-        </label>
-        <label>Endpoint для клиентов
-          <input id="server-endpoint" placeholder="vpn.example.com:51820" required autocomplete="off">
-        </label>
-        <label>DNS для клиентов (необязательно)
-          <input id="server-dns" value="1.1.1.1" placeholder="1.1.1.1" autocomplete="off">
-        </label>
-        <label>AllowedIPs клиентов
-          <input id="server-allowed-ips" value="0.0.0.0/0, ::/0" required autocomplete="off">
-        </label>
-        <button type="submit" id="server-submit">Создать сервер</button>
-      </form>
-      <p id="server-empty" class="empty hidden">WireGuard-сервер ещё не настроен.</p>
-      <div id="server-info" class="server-info hidden">
-        <p>Публичный ключ сервера: <code id="server-public-key"></code></p>
-        <p id="server-meta" class="hint"></p>
-        <button type="button" id="download-server-config" class="secondary">Скачать конфиг сервера (.conf)</button>
-      </div>
-      <div id="server-peers" class="hidden">
-        <h3>Пиры</h3>
-        <form id="peer-form" class="grid-form">
-          <label>Имя пира
-            <input id="peer-name" placeholder="router-home" required autocomplete="off">
+    <!-- ============================= Роутеры ============================= -->
+    <section id="tab-routers" class="tab-panel active">
+      <section class="card">
+        <h2>Роутеры</h2>
+        <form id="router-form" class="grid-form">
+          <label>IP роутера
+            <input id="router-ip" name="ip" placeholder="192.168.2.1" required autocomplete="off">
           </label>
-          <label>AllowedIP (необязательно)
-            <input id="peer-allowed-ip" placeholder="авто, например 10.8.0.2/32" autocomplete="off">
+          <label>Имя (необязательно)
+            <input id="router-name" name="name" placeholder="Домашний" autocomplete="off">
           </label>
-          <label>PersistentKeepalive
-            <input id="peer-keepalive" type="number" min="0" max="65535" value="25" autocomplete="off">
+          <label>Логин администратора
+            <input id="router-login" name="login" placeholder="admin" required autocomplete="off">
           </label>
-          <label class="checkbox-label">
-            <input id="peer-psk" type="checkbox" checked>
-            PresharedKey (сгенерировать)
+          <label>Пароль администратора
+            <input id="router-password" name="password" type="password" required autocomplete="new-password">
           </label>
-          <button type="submit">Добавить пира</button>
+          <button type="submit">Добавить роутер</button>
         </form>
         <div class="table-wrap">
-          <table id="peers-table">
+          <table id="routers-table">
             <thead>
-              <tr><th>Имя</th><th>AllowedIP</th><th>PublicKey</th><th>PresharedKey</th><th>Keepalive</th><th>Добавлен</th><th></th></tr>
+              <tr><th>Имя</th><th>IP</th><th>Логин</th><th>Добавлен</th><th></th></tr>
             </thead>
             <tbody></tbody>
           </table>
         </div>
-        <p id="peers-empty" class="empty hidden">Пиров пока нет.</p>
+        <p id="routers-empty" class="empty hidden">Роутеры ещё не добавлены. Добавьте роутер, чтобы настроить для него WireGuard-сервер и подключения AmneziaWG.</p>
+      </section>
+    </section>
+
+    <!-- ============================= WireGuard-серверы ============================= -->
+    <section id="tab-wg" class="tab-panel hidden">
+      <section class="card">
+        <h2>WireGuard-серверы роутеров</h2>
+        <p class="hint">Настройки сервера уникальны для каждого роутера. Сначала выберите роутер, затем создайте сервер через генератор, добавьте пиров и нажмите «Применить» — изменения будут отправлены на выбранный роутер.</p>
+        <div id="wg-router-list" class="router-list"></div>
+        <p id="wg-no-routers" class="empty hidden">Сначала добавьте хотя бы один роутер во вкладке «Роутеры».</p>
+      </section>
+
+      <div id="wg-panel" class="hidden">
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <h2 id="wg-selected-title">WireGuard-сервер</h2>
+              <p id="wg-selected-subtitle" class="hint"></p>
+            </div>
+            <div id="wg-status-wrap"></div>
+          </div>
+
+          <div id="wg-generator-wrap">
+            <h3 id="wg-generator-title">Генератор WireGuard-сервера</h3>
+            <p class="hint">Создаёт новый сервер с новой парой ключей. Настройки и пиры сохраняются локально и отправляются на роутер только по кнопке «Применить».</p>
+            <form id="wg-generate-form" class="grid-form">
+              <label>Имя интерфейса (ID)
+                <input id="wg-gen-name" value="Wireguard0" placeholder="Wireguard0" required autocomplete="off">
+              </label>
+              <label>Address сервера (CIDR)
+                <input id="wg-gen-address" value="10.8.0.1/24" placeholder="10.8.0.1/24" required autocomplete="off">
+              </label>
+              <label>ListenPort
+                <input id="wg-gen-port" type="number" min="1" max="65535" value="51820" required autocomplete="off">
+              </label>
+              <label>Endpoint для клиентов
+                <input id="wg-gen-endpoint" placeholder="vpn.example.com:51820" required autocomplete="off">
+              </label>
+              <label>DNS для клиентов (необязательно)
+                <input id="wg-gen-dns" value="1.1.1.1" placeholder="1.1.1.1" autocomplete="off">
+              </label>
+              <label>AllowedIPs клиентов
+                <input id="wg-gen-allowed" value="0.0.0.0/0, ::/0" required autocomplete="off">
+              </label>
+              <button type="submit" id="wg-gen-submit">Создать сервер</button>
+            </form>
+          </div>
+
+          <div id="wg-server-view" class="hidden">
+            <div class="server-info">
+              <p>Публичный ключ сервера: <code id="wg-public-key"></code></p>
+              <p id="wg-meta" class="hint"></p>
+              <div class="actions-row">
+                <button type="button" id="wg-apply-btn" class="primary-action">Применить на роутере</button>
+                <button type="button" id="wg-download-server" class="secondary">Скачать конфиг сервера (.conf)</button>
+                <button type="button" id="wg-toggle-generator" class="secondary">Создать новый сервер через генератор</button>
+                <button type="button" id="wg-delete-server" class="danger">Удалить настройки сервера</button>
+              </div>
+            </div>
+
+            <h3>Настройки сервера</h3>
+            <form id="wg-settings-form" class="grid-form">
+              <label>Имя интерфейса (ID)
+                <input id="wg-edit-name" readonly autocomplete="off">
+              </label>
+              <label>Address сервера (CIDR)
+                <input id="wg-edit-address" required autocomplete="off">
+              </label>
+              <label>ListenPort
+                <input id="wg-edit-port" type="number" min="1" max="65535" required autocomplete="off">
+              </label>
+              <label>Endpoint для клиентов
+                <input id="wg-edit-endpoint" required autocomplete="off">
+              </label>
+              <label>DNS для клиентов (необязательно)
+                <input id="wg-edit-dns" autocomplete="off">
+              </label>
+              <label>AllowedIPs клиентов
+                <input id="wg-edit-allowed" required autocomplete="off">
+              </label>
+              <button type="submit" class="secondary">Сохранить настройки</button>
+            </form>
+
+            <h3>Пиры</h3>
+            <form id="wg-peer-form" class="grid-form">
+              <label>Имя пира
+                <input id="wg-peer-name" placeholder="router-home" required autocomplete="off">
+              </label>
+              <label>AllowedIP (необязательно)
+                <input id="wg-peer-allowed-ip" placeholder="авто, например 10.8.0.2/32" autocomplete="off">
+              </label>
+              <label>PersistentKeepalive
+                <input id="wg-peer-keepalive" type="number" min="0" max="65535" value="25" autocomplete="off">
+              </label>
+              <label class="checkbox-label">
+                <input id="wg-peer-psk" type="checkbox" checked>
+                PresharedKey (сгенерировать)
+              </label>
+              <button type="submit">Добавить пира</button>
+            </form>
+            <div class="table-wrap">
+              <table id="wg-peers-table">
+                <thead>
+                  <tr><th>Имя</th><th>AllowedIP</th><th>PublicKey</th><th>PSK</th><th>Keepalive</th><th>Добавлен</th><th></th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <p id="wg-peers-empty" class="empty hidden">Пиров пока нет.</p>
+          </div>
+        </section>
       </div>
     </section>
 
-    <section class="card">
-      <h2>Генератор WireGuard-конфига</h2>
-      <p class="hint">Создаёт новый клиентский .conf на LXC: приватный ключ генерируется случайно и остаётся на сервере, а публичный ключ клиента показывается в таблице — добавьте его в [Peer] на VPN-сервере.</p>
-      <form id="generate-form" class="grid-form">
-        <label>Имя конфига (необязательно)
-          <input id="gen-name" placeholder="иначе wg-xxxxxxxx" autocomplete="off">
-        </label>
-        <label>Address туннеля
-          <input id="gen-address" value="10.8.0.2/32" placeholder="10.8.0.2/32" required autocomplete="off">
-        </label>
-        <label>DNS (необязательно)
-          <input id="gen-dns" value="1.1.1.1" placeholder="1.1.1.1" autocomplete="off">
-        </label>
-        <label>PublicKey сервера
-          <input id="gen-peer-public-key" placeholder="base64-ключ [Peer] сервера" required autocomplete="off">
-        </label>
-        <label>PresharedKey сервера (необязательно)
-          <input id="gen-preshared-key" placeholder="если включён на сервере" autocomplete="off">
-        </label>
-        <label>Endpoint сервера
-          <input id="gen-endpoint" placeholder="vpn.example.com:51820" required autocomplete="off">
-        </label>
-        <label>AllowedIPs
-          <input id="gen-allowed-ips" value="0.0.0.0/0, ::/0" placeholder="0.0.0.0/0, ::/0" required autocomplete="off">
-        </label>
-        <label>PersistentKeepalive
-          <input id="gen-keepalive" type="number" min="0" max="65535" value="25" autocomplete="off">
-        </label>
-        <button type="submit">Сгенерировать конфиг</button>
-      </form>
+    <!-- ============================= AmneziaWG 3.1 ============================= -->
+    <section id="tab-amnezia" class="tab-panel hidden">
+      <section class="card">
+        <h2>Серверы AmneziaWG 3.1</h2>
+        <p class="hint">Удалённые серверы AmneziaWG 3.1 (например, public, private, reserve). Для каждого сервера назначьте роутеры и загрузите отдельный файл конфигурации для каждого роутера. Имя подключения и имя пира на роутере задаются из названия сервера. Переключатель включает подключение на назначенных роутерах.</p>
+        <form id="amnezia-create-form" class="grid-form">
+          <label>Название сервера
+            <input id="amnezia-name" placeholder="public" required autocomplete="off">
+          </label>
+          <button type="submit">Добавить сервер</button>
+        </form>
+        <div id="amnezia-create-routers" class="checkbox-grid"></div>
+        <p id="amnezia-no-routers" class="empty hidden">Сначала добавьте роутеры во вкладке «Роутеры».</p>
+      </section>
+
+      <div id="amnezia-list" class="stack"></div>
     </section>
 
-    <section class="card">
-      <h2>Добавить WireGuard-подключение</h2>
-      <form id="add-wg-form" class="grid-form">
-        <label>WireGuard-конфиг
-          <select id="add-config" required></select>
-        </label>
-        <label>Имя интерфейса (необязательно)
-          <input id="add-interface-name" placeholder="например MyVPN (иначе WireguardN)" autocomplete="off">
-        </label>
-        <label>Применить к
-          <select id="add-target" required></select>
-        </label>
-        <button type="submit">Добавить подключение</button>
-      </form>
-    </section>
+    <!-- ============================= Группы роутеров ============================= -->
+    <section id="tab-groups" class="tab-panel hidden">
+      <section class="card">
+        <h2 id="group-form-title">Новая группа роутеров</h2>
+        <p class="hint">Общие настройки применяются ко всем роутерам группы по кнопке «Применить». При применении DoH все ранее установленные DoH-серверы на роутере удаляются и добавляются только выбранные.</p>
+        <form id="group-form" class="grid-form">
+          <label>Название группы
+            <input id="group-name" placeholder="Домашние" required autocomplete="off">
+          </label>
+          <button type="submit" id="group-submit">Создать группу</button>
+          <button type="button" id="group-cancel" class="secondary hidden">Отмена</button>
+        </form>
+        <h3>Роутеры группы</h3>
+        <div id="group-routers" class="checkbox-grid"></div>
+        <p id="group-no-routers" class="empty hidden">Сначала добавьте роутеры во вкладке «Роутеры».</p>
 
-    <section class="card">
-      <h2>Удалить WireGuard-подключение</h2>
-      <form id="delete-wg-form" class="grid-form">
-        <label>Применить к
-          <select id="delete-target" required></select>
-        </label>
-        <label>ID интерфейса
-          <input id="delete-interface" list="interfaces-list" placeholder="Wireguard0" required autocomplete="off">
-          <datalist id="interfaces-list"></datalist>
-        </label>
-        <button type="button" id="load-interfaces" class="secondary">Показать интерфейсы</button>
-        <button type="submit" class="danger">Удалить подключение</button>
-      </form>
-      <details id="interfaces-output-wrap" class="hidden">
-        <summary>Ответ роутера (show-interfaces)</summary>
-        <pre id="interfaces-output"></pre>
-      </details>
+        <h3>Общие настройки</h3>
+        <div class="checkbox-grid settings-grid">
+          <label class="checkbox-label">
+            <input id="group-disable-ipv6" type="checkbox">
+            Отключить IPv6 для всех интерфейсов
+          </label>
+          <label class="checkbox-label">
+            <input id="group-ignore-isp-dns" type="checkbox">
+            Игнорировать DNS интернет-провайдера (отключить DNS-серверы провайдера)
+          </label>
+        </div>
+        <h3>DoH-серверы</h3>
+        <p class="hint">Можно выбрать один или несколько. Если не выбран ни один — все ранее установленные DoH-серверы на роутерах будут удалены.</p>
+        <div id="group-doh" class="checkbox-grid"></div>
+      </section>
+
+      <div id="groups-list" class="stack"></div>
     </section>
 
     <section class="card" id="result-card">
@@ -197,6 +221,27 @@
     </section>
   </main>
 
+  <div id="qr-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+    <div class="modal-card">
+      <div class="section-head">
+        <h2 id="qr-modal-title">QR-код подключения</h2>
+        <button type="button" id="qr-close" class="secondary small">Закрыть</button>
+      </div>
+      <div class="qr-wrap">
+        <canvas id="qr-canvas" width="300" height="300"></canvas>
+      </div>
+      <p id="qr-peer-name" class="hint"></p>
+      <details>
+        <summary>Текст конфигурации</summary>
+        <pre id="qr-config-text"></pre>
+      </details>
+      <div class="actions-row">
+        <button type="button" id="qr-download" class="secondary">Скачать .conf</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/qrcode.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

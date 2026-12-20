@@ -6,6 +6,7 @@ when:
       include:
         - app.py
         - app.js
+        - qrcode.js
         - index.html
         - style.css
         - Dockerfile

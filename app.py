@@ -1,55 +1,55 @@
 #!/usr/bin/env python3
-"""Keenetic Swarm — веб-интерфейс управления роутерами Keenetic через gokeenapi.
+"""Keenetic Swarm — веб-интерфейс управления роутерами Keenetic.
 
 Возможности:
-  * добавление роутеров по IP (логин/пароль администратора Keenetic);
-  * хранилище WireGuard-конфигов (.conf) в data-каталоге LXC;
-  * генератор WireGuard-конфигов (ключи Curve25519/X25519 генерируются
-    локально, без внешних зависимостей);
-  * настройка WireGuard-сервера, генерация его ключей и управление пирами
-    (список, добавление, удаление, выгрузка .conf сервера и пиров,
-    публикация клиентского конфига пира в хранилище конфигов роутеров);
-  * добавление WireGuard-подключения на одном роутере или на всех сразу
-    (gokeenapi add-awg);
-  * удаление WireGuard-подключения (gokeenapi exec no interface <id>);
-  * просмотр WireGuard-интерфейсов роутера (gokeenapi show-interfaces).
+  * добавление/удаление роутеров (IP, логин/пароль администратора);
+  * WireGuard-сервер для каждого роутера: генератор нового сервера,
+    редактирование настроек, пиры (добавление/удаление), выгрузка .conf,
+    QR-код клиентского конфига, применение конфигурации на выбранном роутере
+    по кнопке «Применить»;
+  * серверы AmneziaWG 3.1 (VPN-подключения к удалённым серверам):
+    добавление серверов, назначение роутеров, отдельный .conf для каждого
+    роутера, имя подключения и имя пира из названия сервера, переключатель
+    включения/выключения подключения на назначенных роутерах;
+  * группы роутеров с общими настройками: отключение IPv6 на всех
+    интерфейсах, игнорирование DNS-серверов провайдера, замена всех DoH-
+    серверов на выбранные (Google / Cloudflare / Quad9).
 
-Все операции с роутерами выполняются бинарником gokeenapi: конфиг с URL
-роутера кладётся во временный файл с правами 0600, а логин/пароль передаются
-через переменные окружения GOKEENAPI_KEENETIC_LOGIN / GOKEENAPI_KEENETIC_PASSWORD
-(в командной строке и файлах на диске пароль не светится).
+Все операции с роутерами выполняются через локальный HTTP RCI API Keenetic
+(аутентификация challenge/response). Приложение слушает HTTP (за nftables/PVE
+firewall, только LAN) и требует HTTP Basic Auth: KEENETIC_UI_USER /
+KEENETIC_UI_PASSWORD.
 
-Приложение слушает HTTP (за nftables/PVE firewall, только LAN) и требует
-HTTP Basic Auth: KEENETIC_UI_USER / KEENETIC_UI_PASSWORD (из sops-секрета роли).
-
-Эндпоинты:
+Основные эндпоинты:
   GET    /                                   веб-интерфейс
   GET    /healthz                            200 OK (Docker HEALTHCHECK, без auth)
-  GET    /api/state                          роутеры и WG-конфиги (без секретов)
+  GET    /api/state                          всё состояние (без секретов)
   POST   /api/routers                        добавить роутер {ip, name?, login, password}
   DELETE /api/routers/<id>                   удалить роутер
-  POST   /api/configs                        загрузить .conf {name?, content}
-  POST   /api/configs/generate               сгенерировать .conf {name?, address, dns?,
-                                             peer_public_key, preshared_key?, endpoint,
-                                             allowed_ips?, persistent_keepalive?}
-  DELETE /api/configs/<name>                 удалить .conf
-  GET    /api/server                         состояние WireGuard-сервера и пиров
-  POST   /api/server                         создать/обновить настройки сервера
-  GET    /api/server/config                  скачать .conf сервера (с ключами)
-  POST   /api/server/peers                   добавить пира {name, allowed_ip?,
-                                             preshared_key?, use_preshared_key?,
-                                             persistent_keepalive?}
-  DELETE /api/server/peers/<id>              удалить пира
-  GET    /api/server/peers/<id>/config       скачать .conf пира (с ключами)
-  POST   /api/server/peers/<id>/publish      сохранить .conf пира в конфиги роутеров
-  GET    /api/routers/<id>/interfaces[?type=] интерфейсы роутера
-  POST   /api/actions/add-wg                 {router: "all"|<id>, config, interface_name?}
-  POST   /api/actions/delete-wg              {router: "all"|<id>, interface_id}
+  POST   /api/routers/<id>/wg-server/generate  создать/заменить сервер генератором
+  POST   /api/routers/<id>/wg-server/settings  сохранить настройки сервера (локально)
+  DELETE /api/routers/<id>/wg-server         удалить локальные настройки сервера
+  POST   /api/routers/<id>/wg-server/peers   добавить пира
+  DELETE /api/routers/<id>/wg-server/peers/<pid>
+  GET    /api/routers/<id>/wg-server/peers/<pid>/config  скачать .conf пира
+  GET    /api/routers/<id>/wg-server/config  скачать .conf сервера
+  POST   /api/routers/<id>/wg-server/apply   применить сервер на роутере
+  POST   /api/amnezia/servers                добавить сервер AmneziaWG {name, router_ids?}
+  DELETE /api/amnezia/servers/<sid>          удалить сервер
+  POST   /api/amnezia/servers/<sid>/routers  назначить роутер
+  DELETE /api/amnezia/servers/<sid>/routers/<rid>
+  POST   /api/amnezia/servers/<sid>/routers/<rid>/config  загрузить .conf
+  POST   /api/amnezia/servers/<sid>/toggle   включить/выключить на роутерах
+  POST   /api/groups                         создать группу
+  POST   /api/groups/<gid>                   обновить группу
+  DELETE /api/groups/<gid>                   удалить группу
+  POST   /api/groups/<gid>/apply             применить общие настройки группы
 
-Зависимостей Python нет — только stdlib (как у status_page).
+Зависимостей Python нет — только stdlib.
 """
 
 import base64
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -57,55 +57,61 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
-WG_DIR = DATA_DIR / "wg"
-WG_SERVER_DIR = DATA_DIR / "wg-server"
-WG_SERVER_FILE = WG_SERVER_DIR / "server.json"
-TMP_DIR = DATA_DIR / "tmp"
-CACHE_DIR = DATA_DIR / "gokeenapi"
+WG_SERVERS_DIR = DATA_DIR / "wg-servers"
+AMNEZIA_DIR = DATA_DIR / "amnezia"
+AMNEZIA_CONFIGS_DIR = AMNEZIA_DIR / "configs"
+AMNEZIA_SERVERS_FILE = AMNEZIA_DIR / "servers.json"
+GROUPS_FILE = DATA_DIR / "groups.json"
 ROUTERS_FILE = DATA_DIR / "routers.json"
 
-GOKEENAPI_BIN = os.environ.get("GOKEENAPI_BIN", "gokeenapi")
 UI_USER = os.environ.get("KEENETIC_UI_USER", "")
 UI_PASSWORD = os.environ.get("KEENETIC_UI_PASSWORD", "")
 BIND_ADDRESS = os.environ.get("KEENETIC_UI_BIND", "0.0.0.0")
 BIND_PORT = int(os.environ.get("KEENETIC_UI_PORT", "8080"))
 
-MAX_BODY_BYTES = 256 * 1024
-MAX_CONF_BYTES = 128 * 1024
-# Таймауты gokeenapi: add-awg ждёт поднятия интерфейса до 60 с.
-TIMEOUT_SHORT = 45
-TIMEOUT_ADD_WG = 120
+MAX_BODY_BYTES = 512 * 1024
+MAX_CONF_BYTES = 256 * 1024
+RCI_TIMEOUT = 15
+RCI_SAVE_TIMEOUT = 35
 
-CONF_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-INTERFACE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,63}$")
-INTERFACE_TYPE_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
-PEER_ID_RE = re.compile(r"^[0-9a-f]{12}$")
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-IFACE_LINE_RE = re.compile(r"Interface '([^']+)':")
+CONF_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
+ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
-# Все операции с роутерами (и cookie-кэш gokeenapi) — строго по одной.
+DOH_SERVERS = [
+    {"url": "https://dns.google/dns-query", "label": "Google"},
+    {"url": "https://mozilla.cloudflare-dns.com/dns-query", "label": "Cloudflare"},
+    {"url": "https://dns.quad9.net/dns-query", "label": "Quad9"},
+]
+DOH_URLS = [item["url"] for item in DOH_SERVERS]
+
+# Операции с роутерами (сеть) — строго по одной.
 OP_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
+COOKIE_LOCK = threading.Lock()
+COOKIE_CACHE = {}
 
 logging.basicConfig(
     stream=sys.stderr,
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
 )
+
 log = logging.getLogger("keenetic-swarm")
 
 
@@ -116,6 +122,10 @@ class ApiError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+class RciError(Exception):
+    """Ошибка обращения к RCI API роутера."""
 
 
 def now_iso():
@@ -136,10 +146,9 @@ def parse_iso_mtime(path):
 def ensure_dirs():
     for path, mode in (
         (DATA_DIR, 0o750),
-        (WG_DIR, 0o700),
-        (WG_SERVER_DIR, 0o700),
-        (TMP_DIR, 0o700),
-        (CACHE_DIR, 0o700),
+        (WG_SERVERS_DIR, 0o700),
+        (AMNEZIA_DIR, 0o700),
+        (AMNEZIA_CONFIGS_DIR, 0o700),
     ):
         path.mkdir(parents=True, exist_ok=True)
         try:
@@ -148,18 +157,76 @@ def ensure_dirs():
             pass
     if not ROUTERS_FILE.exists():
         save_routers([])
+    if not AMNEZIA_SERVERS_FILE.exists():
+        save_amnezia({"servers": []})
+    if not GROUPS_FILE.exists():
+        save_groups({"groups": []})
 
+
+def atomic_write_text(path, text, mode=0o600):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+        os.chmod(path, mode)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+def atomic_write_json(path, payload, mode=0o600):
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    atomic_write_text(path, text, mode=mode)
+
+
+def load_json_file(path, default):
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return default
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        log.error("Повреждён %s — использую значение по умолчанию", path)
+        return default
+
+
+def safe_filename(value, fallback="file"):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "")).strip("._")
+    return cleaned[:80] or fallback
+
+
+def normalize_label(value, label, max_len=80, default=None):
+    raw = str(value or "").strip()
+    if not raw:
+        if default is not None:
+            return default
+        raise ApiError(400, f"Укажите {label}")
+    if any(ord(ch) < 32 or ch in "\r\n\t" for ch in raw):
+        raise ApiError(400, f"Недопустимые символы в поле {label}")
+    if len(raw) > max_len:
+        raise ApiError(400, f"Поле {label} — не длиннее {max_len} символов")
+    return raw
+
+
+def normalize_interface_name(value, default="Wireguard0"):
+    raw = str(value or "").strip() or default
+    if not CONF_NAME_RE.match(raw):
+        raise ApiError(
+            400,
+            "Недопустимое имя интерфейса: латиница, цифры, точка, дефис и "
+            "подчёркивание (до 64 символов, начинается с буквы)",
+        )
+    return raw
+
+
+#------------------------------------Роутеры------------------------------------
 
 def load_routers():
-    try:
-        raw = ROUTERS_FILE.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        log.error("Повреждён %s — считаю список роутеров пустым", ROUTERS_FILE)
-        return []
+    data = load_json_file(ROUTERS_FILE, {"routers": []})
     routers = data.get("routers") if isinstance(data, dict) else None
     if not isinstance(routers, list):
         return []
@@ -174,18 +241,7 @@ def load_routers():
 
 
 def save_routers(routers):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"routers": routers}, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_path = tempfile.mkstemp(prefix=".routers-", suffix=".json", dir=str(DATA_DIR))
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        os.replace(tmp_path, ROUTERS_FILE)
-        os.chmod(ROUTERS_FILE, 0o600)
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
+    atomic_write_json(ROUTERS_FILE, {"routers": routers}, mode=0o600)
 
 
 def public_router(router):
@@ -198,93 +254,32 @@ def public_router(router):
     }
 
 
-#------------------------------------WireGuard-конфиги------------------------------------
-
-def normalize_conf_name(name):
-    value = (name or "").strip()
-    if value.lower().endswith(".conf"):
-        value = value[:-5]
-    if not value:
-        raise ApiError(400, "Укажите имя WireGuard-конфига")
-    if not CONF_NAME_RE.match(value):
-        raise ApiError(
-            400,
-            "Недопустимое имя конфига: разрешены латиница, цифры, точка, дефис "
-            "и подчёркивание (до 64 символов)",
-        )
-    return value
+def find_router(router_id):
+    for router in load_routers():
+        if router["id"] == router_id:
+            return router
+    return None
 
 
-def parse_wg_sections(text):
-    """Разбирает .conf на секции: [{'type': 'interface', 'values': {...}}, ...]."""
-    sections = []
-    current = None
-    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        line = raw_line.strip()
-        if not line or line[0] in "#;":
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            current = {"type": line[1:-1].strip().lower(), "values": {}}
-            sections.append(current)
-            continue
-        if current is None or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        current["values"][key.strip().lower()] = value.strip()
-    return sections
+def require_router(router_id):
+    if not ID_RE.match(router_id or ""):
+        raise ApiError(400, "Некорректный ID роутера")
+    router = find_router(router_id)
+    if router is None:
+        raise ApiError(404, "Роутер не найден")
+    return router
 
 
-def validate_wg_conf(text):
-    sections = parse_wg_sections(text)
-    iface = next((s for s in sections if s["type"] == "interface"), None)
-    if iface is None:
-        raise ApiError(400, "В конфиге нет секции [Interface]")
-    for key, label in (("privatekey", "PrivateKey"), ("address", "Address")):
-        if not iface["values"].get(key):
-            raise ApiError(400, f"В секции [Interface] нет параметра {label}")
-    peers = [s for s in sections if s["type"] == "peer"]
-    if not peers:
-        raise ApiError(400, "В конфиге нет секции [Peer]")
-    first_peer = peers[0]["values"]
-    for key, label in (("publickey", "PublicKey"), ("endpoint", "Endpoint")):
-        if not first_peer.get(key):
-            raise ApiError(400, f"В секции [Peer] нет параметра {label}")
-
-
-def summarize_wg_conf(text):
-    """Краткая сводка для UI: без PrivateKey/PresharedKey и прочих секретов.
-
-    Публичный ключ клиента (производный от PrivateKey) показывается, чтобы
-    администратор мог добавить его в [Peer] на VPN-сервере.
-    """
-    sections = parse_wg_sections(text)
-    iface = next((s for s in sections if s["type"] == "interface"), {"values": {}})
-    peers = [s["values"] for s in sections if s["type"] == "peer"]
-    public_key = ""
-    try:
-        private_raw, _ = decode_wg_key(iface["values"].get("privatekey", ""))
-        public_key = encode_wg_key(wg_public_key(private_raw))
-    except ValueError:
-        pass
-    summary = {
-        "address": iface["values"].get("address", ""),
-        "dns": iface["values"].get("dns", ""),
-        "public_key": public_key,
-        "endpoints": [p.get("endpoint", "") for p in peers if p.get("endpoint")],
-        "allowed_ips": [p.get("allowedips", "") for p in peers if p.get("allowedips")],
-        "peers": len(peers),
-    }
-    return summary
-
-
-#------------------------------------Генерация ключей WireGuard------------------------------------
-# Curve25519/X25519 на чистом Python: WireGuard-ключи — это 32-байтовые скаляры
-# и точки Curve25519, публичный ключ = X25519(private, basepoint).
+#------------------------------------WireGuard: ключи и конфиги------------------------------------
 
 X25519_P = 2**255 - 19
 X25519_A24 = 121665
 X25519_BASEPOINT = bytes([9]) + bytes(31)
 WG_KEY_B64_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
 
 
 def encode_wg_key(raw):
@@ -292,7 +287,6 @@ def encode_wg_key(raw):
 
 
 def decode_wg_key(value):
-    """Проверяет base64-ключ WireGuard (32 байта). Возвращает (bytes, base64)."""
     raw = str(value or "").strip()
     if len(raw) == 43:
         raw += "="
@@ -305,7 +299,6 @@ def decode_wg_key(value):
 
 
 def x25519(scalar_bytes, u_bytes):
-    """Скалярное умножение X25519 (RFC 7748) на чистом Python."""
     k = bytearray(scalar_bytes)
     k[0] &= 248
     k[31] &= 127
@@ -343,7 +336,6 @@ def x25519(scalar_bytes, u_bytes):
 
 
 def generate_wg_keypair():
-    """Возвращает (private_raw, public_raw) — private уже с зажимом (clamp)."""
     private_raw = bytearray(os.urandom(32))
     private_raw[0] &= 248
     private_raw[31] = (private_raw[31] & 127) | 64
@@ -355,47 +347,57 @@ def wg_public_key(private_raw):
     return x25519(private_raw, X25519_BASEPOINT)
 
 
-def list_configs():
-    configs = []
-    if not WG_DIR.is_dir():
-        return configs
-    for path in sorted(WG_DIR.glob("*.conf")):
-        if not path.is_file():
+def parse_wg_sections(text):
+    sections = []
+    current = None
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if not line or line[0] in "#;":
             continue
+        if line.startswith("[") and line.endswith("]"):
+            current = {"type": line[1:-1].strip().lower(), "values": {}}
+            sections.append(current)
+            continue
+        if current is None or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        current["values"][key.strip().lower()] = value.strip()
+    return sections
+
+
+def validate_wg_conf(text):
+    sections = parse_wg_sections(text)
+    iface = next((s for s in sections if s["type"] == "interface"), None)
+    if iface is None:
+        raise ApiError(400, "В конфиге нет секции [Interface]")
+    for key, label in (("privatekey", "PrivateKey"), ("address", "Address")):
+        if not iface["values"].get(key):
+            raise ApiError(400, f"В секции [Interface] нет параметра {label}")
+    peers = [s for s in sections if s["type"] == "peer"]
+    if not peers:
+        raise ApiError(400, "В конфиге нет секции [Peer]")
+    first_peer = peers[0]["values"]
+    for key, label in (("publickey", "PublicKey"), ("endpoint", "Endpoint")):
+        if not first_peer.get(key):
+            raise ApiError(400, f"В секции [Peer] нет параметра {label}")
+
+
+def extract_peer_public_keys(text):
+    sections = parse_wg_sections(text)
+    keys = []
+    for section in sections:
+        if section["type"] != "peer":
+            continue
+        raw = section["values"].get("publickey", "")
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            summary = summarize_wg_conf(text)
-            stat = path.stat()
-        except OSError:
-            continue
-        configs.append(
-            {
-                "name": path.stem,
-                "filename": path.name,
-                "size": stat.st_size,
-                "modified": parse_iso_mtime(path),
-                **summary,
-            }
-        )
-    return configs
-
-
-def save_conf_file(name, text):
-    """Атомарно сохраняет конфиг с правами 0600. Вызывать под STATE_LOCK."""
-    path = WG_DIR / f"{name}.conf"
-    if path.exists():
-        raise ApiError(409, f"Конфиг «{name}» уже существует")
-    fd, tmp_path = tempfile.mkstemp(prefix=".conf-", suffix=".conf", dir=str(WG_DIR))
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-    return path
+            _, normalized = decode_wg_key(raw)
+        except ValueError:
+            raise ApiError(400, "PublicKey в секции [Peer] — некорректный base64-ключ (32 байта)")
+        if normalized not in keys:
+            keys.append(normalized)
+    if not keys:
+        raise ApiError(400, "В конфиге нет секции [Peer] с PublicKey")
+    return keys
 
 
 def normalize_endpoint(value):
@@ -430,12 +432,6 @@ def normalize_endpoint(value):
     if ip is not None and ip.version == 6:
         return f"[{ip}]:{port}"
     return f"{ip if ip is not None else host}:{port}"
-
-
-HOSTNAME_RE = re.compile(
-    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
-)
 
 
 def split_csv(value, label, max_items=16):
@@ -484,78 +480,6 @@ def normalize_wg_allowed_ips(value):
         except ValueError:
             raise ApiError(400, f"Некорректный AllowedIPs: {item}")
     return ", ".join(result)
-
-
-def build_generated_conf(data):
-    """Валидирует параметры и собирает текст нового WireGuard-конфига."""
-    for field in ("peer_public_key", "preshared_key", "endpoint", "address", "dns", "allowed_ips"):
-        value = data.get(field)
-        if value is not None and not isinstance(value, str):
-            raise ApiError(400, f"Поле {field} должно быть строкой")
-
-    address = normalize_wg_address(data.get("address"))
-    dns = normalize_wg_dns(data.get("dns"))
-    allowed_ips = normalize_wg_allowed_ips(data.get("allowed_ips"))
-    endpoint = normalize_endpoint(data.get("endpoint"))
-
-    try:
-        _, peer_public_key = decode_wg_key(data.get("peer_public_key"))
-    except ValueError:
-        raise ApiError(400, "PublicKey сервера — некорректный base64-ключ (32 байта)")
-
-    preshared_key = ""
-    raw_psk = data.get("preshared_key")
-    if raw_psk:
-        try:
-            _, preshared_key = decode_wg_key(raw_psk)
-        except ValueError:
-            raise ApiError(400, "PresharedKey — некорректный base64-ключ (32 байта)")
-
-    keepalive = parse_keepalive(data.get("persistent_keepalive"), 25)
-
-    private_raw, public_raw = generate_wg_keypair()
-    lines = [
-        "[Interface]",
-        f"PrivateKey = {encode_wg_key(private_raw)}",
-        f"Address = {address}",
-    ]
-    if dns:
-        lines.append(f"DNS = {dns}")
-    lines += ["", "[Peer]", f"PublicKey = {peer_public_key}"]
-    if preshared_key:
-        lines.append(f"PresharedKey = {preshared_key}")
-    lines += [
-        f"AllowedIPs = {allowed_ips}",
-        f"Endpoint = {endpoint}",
-    ]
-    if keepalive:
-        lines.append(f"PersistentKeepalive = {keepalive}")
-    return "\n".join(lines) + "\n"
-
-
-def conf_path(name):
-    normalized = normalize_conf_name(name)
-    path = WG_DIR / f"{normalized}.conf"
-    if not path.is_file():
-        raise ApiError(404, f"WireGuard-конфиг «{normalized}» не найден")
-    return path
-
-
-#------------------------------------WireGuard-сервер------------------------------------
-
-def normalize_name_field(value, label, default=None):
-    raw = str(value or "").strip()
-    if not raw:
-        if default is not None:
-            return default
-        raise ApiError(400, f"Укажите имя {label}")
-    if not CONF_NAME_RE.match(raw):
-        raise ApiError(
-            400,
-            f"Недопустимое имя {label}: разрешены латиница, цифры, точка, дефис "
-            "и подчёркивание (до 64 символов)",
-        )
-    return raw
 
 
 def parse_keepalive(value, default=25):
@@ -609,59 +533,20 @@ def normalize_listen_port(value):
     return port
 
 
-def normalize_peer_allowed_ip(value, server, skip_peer_id=None):
-    """Возвращает IPv4/32 пира; при пустом значении выделяет следующий адрес."""
-    raw = str(value or "").strip()
-    server_iface = ipaddress.ip_interface(server["address"])
-    net = server_iface.network
-    server_ip = server_iface.ip
-    used = set()
-    for peer in server.get("peers", []):
-        if skip_peer_id and peer.get("id") == skip_peer_id:
-            continue
-        try:
-            used.add(ipaddress.ip_interface(peer["allowed_ip"]).ip)
-        except (KeyError, ValueError):
-            continue
+#------------------------------------WireGuard-серверы (по роутерам)------------------------------------
 
-    if raw:
-        if any(ch in raw for ch in "\r\n\t ,"):
-            raise ApiError(400, "AllowedIP пира должен быть одним IPv4/32")
-        try:
-            iface = ipaddress.ip_interface(raw)
-        except ValueError:
-            raise ApiError(400, f"Некорректный AllowedIP пира: {raw}")
-        if iface.version != 4 or iface.network.prefixlen != 32:
-            raise ApiError(400, "AllowedIP пира должен быть IPv4-адресом с маской /32")
-        ip = iface.ip
-        if ip not in net:
-            raise ApiError(400, f"AllowedIP {ip} не входит в сеть сервера {net}")
-        if ip in (net.network_address, net.broadcast_address):
-            raise ApiError(400, "AllowedIP пира не может быть адресом сети или broadcast")
-        if ip == server_ip:
-            raise ApiError(400, "AllowedIP пира совпадает с Address сервера")
-        if ip in used:
-            raise ApiError(409, f"AllowedIP {ip} уже занят другим пиром")
-        return f"{ip}/32"
-
-    for host in net.hosts():
-        if host == server_ip or host in used:
-            continue
-        return f"{host}/32"
-    raise ApiError(400, "В сети сервера не осталось свободных адресов для пиров")
+def wg_server_path(router_id):
+    return WG_SERVERS_DIR / f"{router_id}.json"
 
 
-def load_server():
-    try:
-        raw = WG_SERVER_FILE.read_text(encoding="utf-8")
-    except FileNotFoundError:
+def load_wg_server(router_id):
+    if not ID_RE.match(router_id or ""):
         return None
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        log.error("Повреждён %s — считаю сервер не настроенным", WG_SERVER_FILE)
+    data = load_json_file(wg_server_path(router_id), None)
+    if not isinstance(data, dict):
         return None
     required = (
+        "router_id",
         "name",
         "address",
         "listen_port",
@@ -672,31 +557,16 @@ def load_server():
         "public_key",
         "peers",
     )
-    if not isinstance(data, dict) or any(key not in data for key in required):
-        log.error("Некорректная структура %s", WG_SERVER_FILE)
+    if any(key not in data for key in required) or not isinstance(data.get("peers"), list):
+        log.error("Некорректная структура %s", wg_server_path(router_id))
         return None
-    if not isinstance(data.get("peers"), list):
+    if data.get("router_id") != router_id:
         return None
     return data
 
 
-def save_server(server):
-    WG_SERVER_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(WG_SERVER_DIR, 0o700)
-    except OSError:
-        pass
-    payload = json.dumps(server, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_path = tempfile.mkstemp(prefix=".server-", suffix=".json", dir=str(WG_SERVER_DIR))
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        os.replace(tmp_path, WG_SERVER_FILE)
-        os.chmod(WG_SERVER_FILE, 0o600)
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
+def save_wg_server(server):
+    atomic_write_json(wg_server_path(server["router_id"]), server, mode=0o600)
 
 
 def public_peer(peer):
@@ -711,8 +581,9 @@ def public_peer(peer):
     }
 
 
-def public_server(server):
+def public_wg_server(server):
     return {
+        "router_id": server["router_id"],
         "name": server["name"],
         "address": server["address"],
         "listen_port": server["listen_port"],
@@ -722,7 +593,9 @@ def public_server(server):
         "public_key": server["public_key"],
         "created": server.get("created", ""),
         "updated": server.get("updated", ""),
-        "config_filename": f"{server['name']}.conf",
+        "applied_at": server.get("applied_at", ""),
+        "dirty": bool(server.get("dirty", True)),
+        "config_filename": f"{safe_filename(server['name'], 'wg-server')}.conf",
         "peers": [public_peer(peer) for peer in server["peers"]],
     }
 
@@ -774,9 +647,59 @@ def build_peer_client_conf(server, peer):
     return "\n".join(lines) + "\n"
 
 
-def apply_server_settings(data, existing=None):
-    default_name = existing["name"] if existing is not None else "wg0"
-    name = normalize_name_field(data.get("name"), "сервера", default_name)
+def normalize_peer_allowed_ip(value, server, skip_peer_id=None):
+    raw = str(value or "").strip()
+    server_iface = ipaddress.ip_interface(server["address"])
+    net = server_iface.network
+    server_ip = server_iface.ip
+    used = set()
+    for peer in server.get("peers", []):
+        if skip_peer_id and peer.get("id") == skip_peer_id:
+            continue
+        try:
+            used.add(ipaddress.ip_interface(peer["allowed_ip"]).ip)
+        except (KeyError, ValueError):
+            continue
+
+    if raw:
+        if any(ch in raw for ch in "\r\n\t ,"):
+            raise ApiError(400, "AllowedIP пира должен быть одним IPv4/32")
+        try:
+            iface = ipaddress.ip_interface(raw)
+        except ValueError:
+            raise ApiError(400, f"Некорректный AllowedIP пира: {raw}")
+        if iface.version != 4 or iface.network.prefixlen != 32:
+            raise ApiError(400, "AllowedIP пира должен быть IPv4-адресом с маской /32")
+        ip = iface.ip
+        if ip not in net:
+            raise ApiError(400, f"AllowedIP {ip} не входит в сеть сервера {net}")
+        if ip in (net.network_address, net.broadcast_address):
+            raise ApiError(400, "AllowedIP пира не может быть адресом сети или broadcast")
+        if ip == server_ip:
+            raise ApiError(400, "AllowedIP пира совпадает с Address сервера")
+        if ip in used:
+            raise ApiError(409, f"AllowedIP {ip} уже занят другим пиром")
+        return f"{ip}/32"
+
+    for host in net.hosts():
+        if host == server_ip or host in used:
+            continue
+        return f"{host}/32"
+    raise ApiError(400, "В сети сервера не осталось свободных адресов для пиров")
+
+
+def build_wg_server(router_id, data, existing=None):
+    if existing is not None:
+        raw_name = data.get("name")
+        if raw_name not in (None, "") and str(raw_name).strip() != existing["name"]:
+            raise ApiError(
+                400,
+                "Имя интерфейса нельзя изменить у созданного сервера — "
+                "создайте новый сервер через генератор",
+            )
+        name = existing["name"]
+    else:
+        name = normalize_interface_name(data.get("name"), "Wireguard0")
     address = normalize_server_address(data.get("address"))
     listen_port = normalize_listen_port(data.get("listen_port"))
     endpoint = normalize_endpoint(data.get("endpoint"))
@@ -808,6 +731,7 @@ def apply_server_settings(data, existing=None):
     if existing is None:
         private_raw, public_raw = generate_wg_keypair()
         return {
+            "router_id": router_id,
             "name": name,
             "address": address,
             "listen_port": listen_port,
@@ -819,6 +743,8 @@ def apply_server_settings(data, existing=None):
             "peers": [],
             "created": timestamp,
             "updated": timestamp,
+            "applied_at": "",
+            "dirty": True,
         }
 
     updated = dict(existing)
@@ -831,13 +757,14 @@ def apply_server_settings(data, existing=None):
             "dns": dns,
             "allowed_ips": allowed_ips,
             "updated": timestamp,
+            "dirty": True,
         }
     )
     return updated
 
 
 def add_peer_to_server(server, data):
-    name = normalize_name_field(data.get("name"), "пира")
+    name = normalize_label(data.get("name"), "имя пира", max_len=64)
     if any(peer.get("name", "").lower() == name.lower() for peer in server["peers"]):
         raise ApiError(409, f"Пир с именем «{name}» уже существует")
     allowed_ip = normalize_peer_allowed_ip(data.get("allowed_ip"), server)
@@ -868,108 +795,757 @@ def add_peer_to_server(server, data):
     }
     server["peers"].append(peer)
     server["updated"] = now_iso()
+    server["dirty"] = True
     return peer
 
 
-#------------------------------------gokeenapi------------------------------------
+#------------------------------------AmneziaWG 3.1 (удалённые серверы)------------------------------------
 
-def sanitize_output(text, password=None):
-    """Убирает ANSI-последовательности/спиннер и пароль из вывода gokeenapi."""
-    value = ANSI_RE.sub("", text or "")
-    value = value.replace("\r", "\n")
-    value = "".join(ch for ch in value if ch in "\n\t" or ord(ch) >= 32)
-    if password:
-        value = value.replace(password, "***")
-    lines = []
-    for line in value.splitlines():
-        stripped = line.rstrip()
-        if stripped == "" and (not lines or lines[-1] == ""):
+def load_amnezia():
+    data = load_json_file(AMNEZIA_SERVERS_FILE, {"servers": []})
+    servers = data.get("servers") if isinstance(data, dict) else None
+    if not isinstance(servers, list):
+        return {"servers": []}
+    cleaned = []
+    for item in servers:
+        if not isinstance(item, dict):
             continue
-        lines.append(stripped)
-    result = "\n".join(lines).strip()
-    if len(result) > 6000:
-        result = result[:6000] + "\n… (вывод сокращён)"
+        if not item.get("id") or not item.get("name"):
+            continue
+        if not isinstance(item.get("routers"), dict):
+            item["routers"] = {}
+        cleaned.append(item)
+    return {"servers": cleaned}
+
+
+def save_amnezia(data):
+    atomic_write_json(AMNEZIA_SERVERS_FILE, data, mode=0o600)
+
+
+def amnezia_conf_dir(server_id):
+    return AMNEZIA_CONFIGS_DIR / server_id
+
+
+def amnezia_conf_path(server_id, router_id):
+    return amnezia_conf_dir(server_id) / f"{router_id}.conf"
+
+
+def find_amnezia_server(data, server_id):
+    for server in data.get("servers", []):
+        if server.get("id") == server_id:
+            return server
+    return None
+
+
+def public_amnezia_server(server):
+    routers = []
+    for router_id, info in (server.get("routers") or {}).items():
+        if not isinstance(info, dict):
+            info = {}
+        conf_path = amnezia_conf_path(server["id"], router_id)
+        routers.append(
+            {
+                "router_id": router_id,
+                "config_uploaded": conf_path.is_file(),
+                "config_filename": info.get("config_filename", ""),
+                "uploaded_at": info.get("uploaded_at", ""),
+                "interface_id": info.get("interface_id", ""),
+                "applied_at": info.get("applied_at", ""),
+            }
+        )
+    return {
+        "id": server["id"],
+        "name": server["name"],
+        "enabled": bool(server.get("enabled")),
+        "routers": routers,
+        "created": server.get("created", ""),
+        "updated": server.get("updated", ""),
+    }
+
+
+def validate_amnezia_conf(text):
+    validate_wg_conf(text)
+    return extract_peer_public_keys(text)
+
+
+#------------------------------------Группы роутеров------------------------------------
+
+def load_groups():
+    data = load_json_file(GROUPS_FILE, {"groups": []})
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        return {"groups": []}
+    cleaned = []
+    for item in groups:
+        if not isinstance(item, dict) or not item.get("id") or not item.get("name"):
+            continue
+        if not isinstance(item.get("router_ids"), list):
+            item["router_ids"] = []
+        if not isinstance(item.get("settings"), dict):
+            item["settings"] = {}
+        cleaned.append(item)
+    return {"groups": cleaned}
+
+
+def save_groups(data):
+    atomic_write_json(GROUPS_FILE, data, mode=0o600)
+
+
+def find_group(data, group_id):
+    for group in data.get("groups", []):
+        if group.get("id") == group_id:
+            return group
+    return None
+
+
+def normalize_group_settings(data):
+    if not isinstance(data, dict):
+        raise ApiError(400, "Настройки группы должны быть объектом")
+    disable_ipv6 = data.get("disable_ipv6", False)
+    ignore_isp_dns = data.get("ignore_isp_dns", False)
+    if not isinstance(disable_ipv6, bool) or not isinstance(ignore_isp_dns, bool):
+        raise ApiError(400, "Флаги disable_ipv6 и ignore_isp_dns должны быть true или false")
+    doh = data.get("doh_servers", [])
+    if not isinstance(doh, list):
+        raise ApiError(400, "doh_servers должен быть списком")
+    selected = set()
+    for url in doh:
+        if not isinstance(url, str) or url not in DOH_URLS:
+            raise ApiError(400, f"Недопустимый DoH-сервер: {url}")
+        selected.add(url)
+    return {
+        "disable_ipv6": disable_ipv6,
+        "ignore_isp_dns": ignore_isp_dns,
+        "doh_servers": [url for url in DOH_URLS if url in selected],
+    }
+
+
+def normalize_group_router_ids(value, routers_by_id, require_nonempty=True):
+    if not isinstance(value, list):
+        raise ApiError(400, "router_ids должен быть списком")
+    result = []
+    for raw in value:
+        if not isinstance(raw, str) or raw not in routers_by_id:
+            raise ApiError(400, f"Роутер не найден: {raw}")
+        if raw not in result:
+            result.append(raw)
+    if require_nonempty and not result:
+        raise ApiError(400, "Выберите хотя бы один роутер")
     return result
 
 
-def invoke_gokeenapi(router, args, timeout=TIMEOUT_SHORT):
-    """Запускает gokeenapi для роутера. Возвращает (returncode, очищенный вывод)."""
-    ensure_dirs()
-    workdir = Path(tempfile.mkdtemp(prefix="gokeenapi-", dir=str(TMP_DIR)))
-    try:
-        cfg_path = workdir / "config.yaml"
-        # URL в JSON-строке — валидная YAML-строка; логин/пароль идут через env.
-        cfg_path.write_text(
-            "keenetic:\n"
-            f"  url: {json.dumps(router['url'])}\n"
-            f"  timeout: {TIMEOUT_SHORT}s\n"
-            f"dataDir: {json.dumps(str(CACHE_DIR))}\n",
-            encoding="utf-8",
+def public_group(group):
+    settings = group.get("settings") or {}
+    return {
+        "id": group["id"],
+        "name": group["name"],
+        "router_ids": group.get("router_ids", []),
+        "settings": {
+            "disable_ipv6": bool(settings.get("disable_ipv6", False)),
+            "ignore_isp_dns": bool(settings.get("ignore_isp_dns", False)),
+            "doh_servers": list(settings.get("doh_servers", [])),
+        },
+        "created": group.get("created", ""),
+        "updated": group.get("updated", ""),
+        "applied_at": group.get("applied_at", ""),
+        "last_attempt": group.get("last_attempt", ""),
+        "dirty": bool(group.get("dirty", True)),
+    }
+
+
+#------------------------------------RCI API Keenetic------------------------------------
+
+def _json_error_messages(obj):
+    messages = []
+    if isinstance(obj, dict):
+        status = obj.get("status")
+        if isinstance(status, str) and status.lower() == "error":
+            messages.append(str(obj.get("message") or obj.get("code") or "ошибка роутера"))
+        elif isinstance(status, list):
+            for item in status:
+                if isinstance(item, dict) and str(item.get("status", "")).lower() == "error":
+                    messages.append(str(item.get("message") or item.get("code") or "ошибка роутера"))
+        for key, value in obj.items():
+            if key == "status":
+                continue
+            if isinstance(value, (dict, list)):
+                messages.extend(_json_error_messages(value))
+    elif isinstance(obj, list):
+        for item in obj:
+            messages.extend(_json_error_messages(item))
+    return messages
+
+
+def _find_key(obj, key):
+    if isinstance(obj, dict):
+        if key in obj and isinstance(obj[key], str) and obj[key]:
+            return obj[key]
+        for value in obj.values():
+            found = _find_key(value, key)
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = _find_key(item, key)
+            if found:
+                return found
+    return ""
+
+
+def _is_missing_interface(message):
+    text = (message or "").lower()
+    return any(
+        token in text
+        for token in (
+            "unable to find",
+            "no such interface",
+            "does not exist",
+            "not found",
+            "unknown interface",
+            "no such command",
         )
-        os.chmod(cfg_path, 0o600)
-        env = os.environ.copy()
-        env["GOKEENAPI_KEENETIC_LOGIN"] = router["login"]
-        env["GOKEENAPI_KEENETIC_PASSWORD"] = router["password"]
-        env["NO_COLOR"] = "1"
-        env["TERM"] = "dumb"
-        cmd = [GOKEENAPI_BIN, "--config", str(cfg_path), *args]
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-            cwd=str(workdir),
+    )
+
+
+def _is_soft_interface_error(message):
+    text = (message or "").lower()
+    return _is_missing_interface(text) or any(
+        token in text
+        for token in (
+            "invalid argument",
+            "argument parse error",
+            "invalid interface",
+            "not supported",
+            "unsupported",
         )
-        output = sanitize_output(
-            (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else ""),
-            router["password"],
+    )
+
+
+def _is_soft_doh_error(message):
+    text = (message or "").lower()
+    return any(
+        token in text
+        for token in (
+            "unable to find",
+            "not found",
+            "no such",
+            "does not exist",
+            "empty",
         )
-        return proc.returncode, output
-    except subprocess.TimeoutExpired:
-        return 124, f"Таймаут операции gokeenapi ({timeout} с)"
-    except FileNotFoundError:
-        return 127, f"Бинарник gokeenapi не найден ({GOKEENAPI_BIN})"
-    except OSError as exc:
-        return 1, f"Не удалось запустить gokeenapi: {exc}"
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+    )
 
 
-def resolve_targets(target):
-    if not isinstance(target, str) or not target.strip():
-        raise ApiError(400, "Не выбран роутер (укажите id роутера или 'all')")
-    target = target.strip()
-    routers = load_routers()
-    if target == "all":
-        if not routers:
-            raise ApiError(400, "Нет добавленных роутеров")
-        return routers
-    router = next((r for r in routers if r["id"] == target), None)
-    if router is None:
-        raise ApiError(404, "Роутер не найден")
-    return [router]
+class RciClient:
+    """Минимальный клиент RCI Keenetic с challenge/response-аутентификацией."""
 
+    def __init__(self, router, timeout=RCI_TIMEOUT):
+        self.router = router
+        self.base = router["url"].rstrip("/")
+        self.login = router["login"]
+        self.password = router["password"]
+        self.timeout = timeout
+        self.cookie_key = (router["id"], hashlib.sha256(router["password"].encode()).hexdigest())
+        with COOKIE_LOCK:
+            self.cookie = COOKIE_CACHE.get(self.cookie_key, "")
 
-def apply_to_routers(targets, action):
-    """Выполняет action(router) для каждого роутера. Возвращает список результатов."""
-    results = []
-    with OP_LOCK:
-        for router in targets:
+    def _raw(self, method, path, body=None, include_cookie=True, extra_headers=None, timeout=None):
+        headers = {"Accept": "application/json"}
+        data = None
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if include_cookie and self.cookie:
+            headers["Cookie"] = self.cookie
+        if extra_headers:
+            headers.update(extra_headers)
+        request = urllib.request.Request(
+            self.base + path, data=data, headers=headers, method=method
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.headers, exc.read()
+        except urllib.error.URLError as exc:
+            raise RciError(f"Роутер недоступен: {exc.reason}")
+        except TimeoutError:
+            raise RciError("Таймаут соединения с роутером")
+
+    def _authenticate(self, force=False):
+        if self.cookie and not force:
+            return
+        status, headers, _ = self._raw("GET", "/auth", include_cookie=False)
+        if status in (200, 201, 202):
+            return
+        if status != 401:
+            raise RciError(f"Ошибка авторизации на роутере: HTTP {status}")
+        lower = {str(key).lower(): str(value) for key, value in headers.items()}
+        realm = lower.get("x-ndm-realm", "")
+        challenge = lower.get("x-ndm-challenge", "")
+        cookie = lower.get("set-cookie", "").split(";", 1)[0].strip()
+        if not cookie or not challenge:
+            raise RciError("Роутер не вернул параметры авторизации")
+        md5_hash = hashlib.md5(
+            f"{self.login}:{realm}:{self.password}".encode("utf-8")
+        ).hexdigest()
+        sha_hash = hashlib.sha256((challenge + md5_hash).encode("utf-8")).hexdigest()
+        status2, _, body2 = self._raw(
+            "POST",
+            "/auth",
+            body={"login": self.login, "password": sha_hash},
+            include_cookie=False,
+            extra_headers={"Cookie": cookie},
+        )
+        if status2 >= 400:
+            raise RciError("Не удалось авторизоваться на роутере (проверьте логин и пароль)")
+        self.cookie = cookie
+        with COOKIE_LOCK:
+            COOKIE_CACHE[self.cookie_key] = cookie
+        if not body2:
+            log.debug("Аутентификация на %s успешна", self.router.get("ip"))
+
+    def request(self, method, path, payload=None, timeout=None):
+        self._authenticate()
+        status, _, body = self._raw(method, path, body=payload, timeout=timeout)
+        if status == 401:
+            self._authenticate(force=True)
+            status, _, body = self._raw(method, path, body=payload, timeout=timeout)
+        text = body.decode("utf-8", errors="replace")
+        if status >= 400:
+            raise RciError(f"HTTP {status}: {text.strip()[:500] or 'ошибка роутера'}")
+        return text
+
+    def get_json(self, path, timeout=None):
+        text = self.request("GET", path, timeout=timeout)
+        if not text.strip():
+            return {}
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            raise RciError(f"Роутер вернул некорректный JSON на GET {path}")
+
+    def post_rci(self, payload, tolerate=None, timeout=None, path="/rci/"):
+        text = self.request("POST", path, payload, timeout=timeout)
+        data = {}
+        if text.strip():
             try:
-                result = action(router)
-            except Exception as exc:  # noqa: BLE001 — изоляция ошибок по роутерам
-                log.exception("Ошибка операции на роутере %s", router["ip"])
-                result = {"ok": False, "exit_code": 1, "output": str(exc)}
-            results.append(
-                {
-                    "router_id": router["id"],
-                    "router_name": router.get("name") or router["ip"],
-                    "router_ip": router["ip"],
-                    **result,
-                }
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                raise RciError("Роутер вернул некорректный JSON в ответ на команду")
+        messages = _json_error_messages(data)
+        if tolerate:
+            messages = [msg for msg in messages if not tolerate(msg)]
+        if messages:
+            raise RciError("; ".join(dict.fromkeys(messages)))
+        return data
+
+    def parse_detailed(self, commands, tolerate=None, timeout=None):
+        results = []
+        for start in range(0, len(commands), 100):
+            chunk = commands[start:start + 100]
+            payload = [{"parse": command} for command in chunk]
+            text = self.request("POST", "/rci/", payload, timeout=timeout)
+            try:
+                data = json.loads(text) if text.strip() else []
+            except json.JSONDecodeError:
+                raise RciError("Роутер вернул некорректный JSON на пакет команд")
+            if not isinstance(data, list) or len(data) != len(chunk):
+                raise RciError("Роутер вернул неожиданный ответ на пакет команд")
+            for command, item in zip(chunk, data):
+                statuses = []
+                if isinstance(item, dict):
+                    parse_obj = item.get("parse")
+                    if isinstance(parse_obj, dict):
+                        statuses = parse_obj.get("status") or []
+                    elif isinstance(item.get("status"), list):
+                        statuses = item.get("status")
+                if not isinstance(statuses, list):
+                    statuses = []
+                messages = []
+                ok = True
+                for entry in statuses:
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_status = str(entry.get("status", "")).lower()
+                    message = str(entry.get("message") or entry.get("code") or "").strip()
+                    if entry_status == "error":
+                        if tolerate and tolerate(message):
+                            continue
+                        ok = False
+                        messages.append(message or "ошибка роутера")
+                    elif message:
+                        messages.append(message)
+                if ok and not messages:
+                    extra = _json_error_messages(item)
+                    if extra:
+                        if not (tolerate and all(tolerate(msg) for msg in extra)):
+                            ok = False
+                            messages.extend(extra)
+                results.append({"command": command, "ok": ok, "messages": messages})
+        return results
+
+    def parse(self, commands, tolerate=None, timeout=None):
+        details = self.parse_detailed(commands, tolerate=tolerate, timeout=timeout)
+        output_lines = []
+        errors = []
+        for item in details:
+            if item["ok"]:
+                if item["messages"]:
+                    output_lines.append(f"{item['command']}: {'; '.join(item['messages'])}")
+            else:
+                errors.append(f"{item['command']}: {'; '.join(item['messages']) or 'ошибка'}")
+        return "\n".join(output_lines), errors
+
+
+def rci_get_interfaces(client):
+    data = client.get_json("/rci/show/interface")
+    if isinstance(data, dict) and isinstance(data.get("show"), dict):
+        inner = data["show"]
+        if isinstance(inner.get("interface"), dict):
+            data = inner["interface"]
+    result = {}
+    if isinstance(data, dict):
+        for interface_id, info in data.items():
+            if isinstance(info, dict):
+                result[str(interface_id)] = info
+    return result
+
+
+def rci_wait_interface(client, name, timeout=8.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if name in rci_get_interfaces(client):
+                return True
+        except RciError:
+            pass
+        time.sleep(0.35)
+    return False
+
+
+def rci_delete_interface(client, name):
+    client.post_rci(
+        {"interface": {name: {"no": True}}},
+        tolerate=_is_missing_interface,
+        timeout=RCI_TIMEOUT,
+    )
+
+
+def rci_save_config(client):
+    try:
+        _, errors = client.parse(["system configuration save"], timeout=RCI_SAVE_TIMEOUT)
+        if errors:
+            return "Сохранение конфигурации: " + "; ".join(errors)
+        return "Конфигурация роутера сохранена."
+    except RciError as exc:
+        return f"Не удалось сохранить конфигурацию: {exc}"
+
+
+def rci_create_interface(client, name):
+    last_error = None
+    for _ in range(4):
+        try:
+            client.post_rci({"interface": {name: {}}}, timeout=RCI_TIMEOUT)
+            last_error = None
+            break
+        except RciError as exc:
+            last_error = exc
+            time.sleep(0.5)
+    if last_error is not None:
+        raise last_error
+    if not rci_wait_interface(client, name):
+        raise RciError(f"Интерфейс {name} не появился на роутере после создания")
+
+
+def rci_import_wireguard_config(client, conf_text, filename):
+    encoded = base64.b64encode(conf_text.encode("utf-8")).decode("ascii")
+    payload = {
+        "interface": {
+            "wireguard": {
+                "import": encoded,
+                "name": "",
+                "filename": filename,
+            }
+        }
+    }
+    response = None
+    try:
+        text = client.request("POST", "/rci/", payload, timeout=30)
+        response = json.loads(text) if text.strip() else {}
+    except (RciError, json.JSONDecodeError) as first_error:
+        try:
+            text = client.request(
+                "POST",
+                "/rci/interface/wireguard/import",
+                {"import": encoded, "name": "", "filename": filename},
+                timeout=30,
             )
-    return results
+            response = json.loads(text) if text.strip() else {}
+        except (RciError, json.JSONDecodeError):
+            raise first_error
+    created = _find_key(response, "created")
+    if not created:
+        messages = _json_error_messages(response)
+        detail = "; ".join(dict.fromkeys(messages)) or "роутер не создал интерфейс"
+        raise RciError(f"Импорт конфигурации WireGuard: {detail}")
+    return created
+
+
+#------------------------------------Применение WireGuard-сервера------------------------------------
+
+def apply_wg_server_to_router(router, server):
+    client = RciClient(router)
+    name = server["name"]
+    output = []
+
+    interfaces = rci_get_interfaces(client)
+    if name in interfaces:
+        rci_delete_interface(client, name)
+        output.append(f"Удалён существующий интерфейс {name}")
+        time.sleep(0.3)
+
+    rci_create_interface(client, name)
+    output.append(f"Создан интерфейс {name}")
+
+    iface = ipaddress.ip_interface(server["address"])
+    payload = {
+        "interface": {
+            name: {
+                "description": f"WireGuard server {name}",
+                "security-level": {"private": True},
+                "wireguard": {
+                    "listen-port": {"port": server["listen_port"]},
+                },
+                "ip": {
+                    "address": {"address": str(iface.ip), "mask": str(iface.netmask)},
+                    "mtu": 1420,
+                    "tcp": {"adjust-mss": {"pmtu": True}},
+                },
+            }
+        }
+    }
+    client.post_rci(payload, timeout=RCI_TIMEOUT)
+    client.post_rci(
+        {"interface": {name: {"wireguard": {"private-key": server["private_key"]}}}},
+        timeout=RCI_TIMEOUT,
+    )
+    output.append(
+        f"Настроен сервер: {iface.ip}/{iface.network.prefixlen}, порт {server['listen_port']}"
+    )
+
+    for peer in server.get("peers", []):
+        peer_iface = ipaddress.ip_interface(peer["allowed_ip"])
+        peer_payload = {
+            "key": peer["public_key"],
+            "allow-ips": [
+                {"address": str(peer_iface.ip), "mask": "255.255.255.255"}
+            ],
+            "comment": peer["name"],
+            "connect": True,
+        }
+        if peer.get("preshared_key"):
+            peer_payload["preshared-key"] = peer["preshared_key"]
+        client.post_rci(
+            {"interface": {name: {"wireguard": {"peer": [peer_payload]}}}},
+            timeout=RCI_TIMEOUT,
+        )
+        output.append(f"Добавлен пир {peer['name']} ({peer['allowed_ip']})")
+
+    try:
+        client.post_rci({"ip": {"nat": {"interface": name}}}, timeout=RCI_TIMEOUT)
+        output.append("Включён NAT для интерфейса сервера")
+    except RciError as exc:
+        output.append(f"Предупреждение: NAT не включён ({exc})")
+
+    client.post_rci({"interface": {name: {"up": True}}}, timeout=RCI_TIMEOUT)
+    output.append("Интерфейс поднят")
+
+    output.append(rci_save_config(client))
+    return "\n".join(output)
+
+
+#------------------------------------Применение AmneziaWG 3.1------------------------------------
+
+def apply_amnezia_to_router(router, server, assignment):
+    server_id = server["id"]
+    router_id = router["id"]
+    conf_path = amnezia_conf_path(server_id, router_id)
+    if not conf_path.is_file():
+        raise RciError("Для этого роутера не загружен файл конфигурации AmneziaWG")
+    conf_text = conf_path.read_text(encoding="utf-8", errors="replace")
+    peer_keys = extract_peer_public_keys(conf_text)
+
+    client = RciClient(router)
+    output = []
+    interfaces = rci_get_interfaces(client)
+    to_delete = set()
+    stored_iface = assignment.get("interface_id", "")
+    if stored_iface:
+        to_delete.add(stored_iface)
+    for interface_id, info in interfaces.items():
+        info_type = str(info.get("type", "")).lower()
+        if info_type != "wireguard":
+            continue
+        if info.get("description") == server["name"] or interface_id == server["name"]:
+            to_delete.add(interface_id)
+    for interface_id in sorted(to_delete):
+        rci_delete_interface(client, interface_id)
+        output.append(f"Удалён прежний интерфейс {interface_id}")
+
+    filename = f"{safe_filename(server['name'], 'amnezia')}.conf"
+    created = rci_import_wireguard_config(client, conf_text, filename)
+    if not rci_wait_interface(client, created):
+        raise RciError(f"Интерфейс {created} не появился после импорта конфигурации")
+    output.append(f"Импортирована конфигурация AmneziaWG в интерфейс {created}")
+
+    client.post_rci(
+        {"interface": {created: {"description": server["name"]}}},
+        timeout=RCI_TIMEOUT,
+    )
+    output.append(f"Имя подключения: {server['name']}")
+
+    for pubkey in peer_keys:
+        client.post_rci(
+            {
+                "interface": {
+                    created: {
+                        "wireguard": {
+                            "peer": [{"key": pubkey, "comment": server["name"]}]
+                        }
+                    }
+                }
+            },
+            timeout=RCI_TIMEOUT,
+        )
+    if peer_keys:
+        output.append(f"Имя пира: {server['name']}")
+
+    client.post_rci(
+        {"interface": {created: {"ip": {"global": {"auto": True}}}}},
+        timeout=RCI_TIMEOUT,
+    )
+    output.append("Включена маршрутизация через подключение (ip global auto)")
+
+    client.post_rci(
+        {"interface": {created: {"up": True}}},
+        timeout=RCI_TIMEOUT,
+    )
+    output.append("Интерфейс поднят")
+    output.append(rci_save_config(client))
+    return created, "\n".join(output)
+
+
+def disable_amnezia_on_router(router, server, assignment):
+    client = RciClient(router)
+    interfaces = rci_get_interfaces(client)
+    to_delete = set()
+    stored_iface = assignment.get("interface_id", "")
+    if stored_iface:
+        to_delete.add(stored_iface)
+    for interface_id, info in interfaces.items():
+        info_type = str(info.get("type", "")).lower()
+        if info_type == "wireguard" and (
+            info.get("description") == server["name"] or interface_id == server["name"]
+        ):
+            to_delete.add(interface_id)
+    if not to_delete:
+        return ""
+    output = []
+    for interface_id in sorted(to_delete):
+        rci_delete_interface(client, interface_id)
+        output.append(f"Удалён интерфейс {interface_id}")
+    output.append(rci_save_config(client))
+    return "\n".join(output)
+
+
+#------------------------------------Общие настройки групп------------------------------------
+
+def apply_group_settings_to_router(router, settings):
+    client = RciClient(router)
+    output = []
+
+    if settings.get("disable_ipv6"):
+        global_ok = False
+        try:
+            text = client.request("POST", "/rci/ipv6", {"enabled": False})
+            response = json.loads(text) if text.strip() else {}
+            errors = _json_error_messages(response)
+            if errors:
+                raise RciError("; ".join(errors))
+            global_ok = True
+            output.append("IPv6 отключён глобально (RCI ipv6 enabled=false)")
+        except (RciError, json.JSONDecodeError):
+            pass
+        try:
+            parsed_output, errors = client.parse(
+                ["no ipv6 subnet Default"], tolerate=_is_soft_interface_error
+            )
+            if not errors:
+                global_ok = True
+                output.append("IPv6: удалена подсеть Default")
+            elif parsed_output:
+                output.append(parsed_output)
+        except RciError as exc:
+            if not global_ok:
+                raise RciError(f"Не удалось отключить IPv6: {exc}")
+        interfaces = rci_get_interfaces(client)
+        commands = [f"interface {interface_id} no ipv6cp" for interface_id in sorted(interfaces)]
+        if commands:
+            _, errors = client.parse(commands, tolerate=_is_soft_interface_error)
+            ok_count = len(commands) - len(errors)
+            output.append(f"IPv6CP отключён на интерфейсах: {ok_count} из {len(commands)}")
+            if not global_ok and ok_count == 0:
+                raise RciError(
+                    "Не удалось отключить IPv6 ни глобально, ни на интерфейсах"
+                    + (": " + "; ".join(errors) if errors else "")
+                )
+
+    if settings.get("ignore_isp_dns"):
+        interfaces = rci_get_interfaces(client)
+        interface_ids = sorted(interfaces)
+        if interface_ids:
+            commands = [f"interface {interface_id} ip no name-servers" for interface_id in interface_ids]
+            details = client.parse_detailed(commands, tolerate=_is_soft_interface_error)
+            failed = [item for item in details if not item["ok"]]
+            if failed:
+                fallback_commands = []
+                for item in failed:
+                    interface_id = item["command"].split()[1]
+                    fallback_commands.append(f"interface {interface_id} no ip name-servers")
+                fallback_details = client.parse_detailed(
+                    fallback_commands, tolerate=_is_soft_interface_error
+                )
+                still_failed = [item for item in fallback_details if not item["ok"]]
+                ok_count = len(interface_ids) - len(still_failed)
+            else:
+                ok_count = len(interface_ids)
+            output.append(
+                f"DNS-серверы провайдера отключены на интерфейсах: {ok_count} из {len(interface_ids)}"
+            )
+        else:
+            output.append("Интерфейсы не найдены — DNS провайдера не изменён")
+
+    if "doh_servers" in settings:
+        urls = settings.get("doh_servers") or []
+        _, clear_errors = client.parse(
+            ["no dns-proxy https upstream"], tolerate=_is_soft_doh_error
+        )
+        if clear_errors:
+            raise RciError(
+                "Не удалось удалить старые DoH-серверы: " + "; ".join(clear_errors)
+            )
+        output.append("Старые DoH-серверы удалены")
+        if urls:
+            commands = [f"dns-proxy https upstream {url}" for url in urls]
+            _, add_errors = client.parse(commands)
+            if add_errors:
+                raise RciError("Не удалось добавить DoH-серверы: " + "; ".join(add_errors))
+            output.append("Добавлены DoH-серверы: " + ", ".join(urls))
+        else:
+            output.append("DoH-серверы не выбраны — список оставлен пустым")
+
+    output.append(rci_save_config(client))
+    return "\n".join(output)
 
 
 #------------------------------------HTTP-сервер------------------------------------
@@ -978,6 +1554,7 @@ STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/qrcode.js": ("qrcode.js", "application/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 
@@ -994,10 +1571,8 @@ HTML_CSP = (
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "KeeneticManager/1.0"
+    server_version = "KeeneticSwarm/2.0"
     protocol_version = "HTTP/1.1"
-
-    #------------------------------------Служебные методы------------------------------------
 
     def log_message(self, fmt, *args):
         client = self.client_address[0] if self.client_address else "-"
@@ -1028,13 +1603,15 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, status, message):
         self._json(status, {"error": message})
 
-    def _read_json(self):
+    def _read_json(self, allow_empty=False):
         length_raw = self.headers.get("Content-Length")
         try:
             length = int(length_raw or "0")
         except ValueError:
             raise ApiError(400, "Некорректный Content-Length")
         if length <= 0:
+            if allow_empty:
+                return {}
             raise ApiError(400, "Пустое тело запроса")
         if length > MAX_BODY_BYTES:
             raise ApiError(413, "Слишком большой запрос")
@@ -1062,8 +1639,6 @@ class Handler(BaseHTTPRequestHandler):
         user, password = decoded.split(":", 1)
         return hmac.compare_digest(user, UI_USER) and hmac.compare_digest(password, UI_PASSWORD)
 
-    #------------------------------------Маршрутизация------------------------------------
-
     def do_GET(self):
         self._dispatch("GET")
 
@@ -1080,7 +1655,6 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        # Docker HEALTHCHECK — без аутентификации и без обращения к роутерам.
         if method == "GET" and path == "/healthz":
             self._send(200, "ok\n", "text/plain; charset=utf-8", {"Cache-Control": "no-store"})
             return
@@ -1113,81 +1687,126 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if method == "GET" and path == "/api/state":
-            with STATE_LOCK:
-                routers = [public_router(r) for r in load_routers()]
-                configs = list_configs()
-            self._json(200, {"routers": routers, "configs": configs})
+            self._get_state()
             return
-
-        if method == "GET" and path == "/api/server":
-            self._get_server()
-            return
-
-        if method == "POST" and path == "/api/server":
-            self._save_server()
-            return
-
-        if method == "GET" and path == "/api/server/config":
-            self._download_server_config()
-            return
-
-        if method == "POST" and path == "/api/server/peers":
-            self._add_peer()
-            return
-
-        if path.startswith("/api/server/peers/"):
-            rest = path[len("/api/server/peers/"):]
-            parts = rest.split("/")
-            peer_id = unquote(parts[0]) if parts and parts[0] else ""
-            if len(parts) == 1 and method == "DELETE":
-                self._delete_peer(peer_id)
-                return
-            if len(parts) == 2 and parts[1] == "config" and method == "GET":
-                self._download_peer_config(peer_id)
-                return
-            if len(parts) == 2 and parts[1] == "publish" and method == "POST":
-                self._publish_peer_config(peer_id)
-                return
 
         if method == "POST" and path == "/api/routers":
             self._add_router()
             return
 
-        if method == "DELETE" and path.startswith("/api/routers/"):
-            rest = path[len("/api/routers/"):]
-            router_id = unquote(rest)
-            if router_id and "/" not in router_id:
+        parts = [unquote(part) for part in path.strip("/").split("/") if part]
+
+        # /api/routers/<rid>/...
+        if len(parts) >= 3 and parts[0] == "api" and parts[1] == "routers":
+            router_id = parts[2]
+            if len(parts) == 3 and method == "DELETE":
                 self._delete_router(router_id)
                 return
-
-        if method == "POST" and path == "/api/configs":
-            self._upload_config()
-            return
-
-        if method == "POST" and path == "/api/configs/generate":
-            self._generate_config()
-            return
-
-        if method == "DELETE" and path.startswith("/api/configs/"):
-            rest = path[len("/api/configs/"):]
-            if rest and "/" not in rest:
-                self._delete_config(unquote(rest))
+            if len(parts) >= 4 and parts[3] == "wg-server":
+                self._route_wg_server(method, router_id, parts[4:])
                 return
 
-        if method == "GET" and path.startswith("/api/routers/") and path.endswith("/interfaces"):
-            router_id = unquote(path[len("/api/routers/"):-len("/interfaces")])
-            if router_id and "/" not in router_id:
-                self._router_interfaces(router_id, query)
+        # /api/amnezia/servers/...
+        if len(parts) >= 3 and parts[0] == "api" and parts[1] == "amnezia" and parts[2] == "servers":
+            self._route_amnezia(method, parts[3:])
+            return
+
+        # /api/groups/...
+        if len(parts) >= 2 and parts[0] == "api" and parts[1] == "groups":
+            self._route_groups(method, parts[2:])
+            return
+
+        raise ApiError(404, "Не найдено")
+
+    def _route_wg_server(self, method, router_id, rest):
+        if not rest:
+            if method == "GET":
+                self._get_wg_server(router_id)
                 return
-
-        if method == "POST" and path == "/api/actions/add-wg":
-            self._action_add_wg()
+            if method == "POST":
+                self._update_wg_server(router_id)
+                return
+            if method == "DELETE":
+                self._delete_wg_server(router_id)
+                return
+        action = rest[0]
+        if action == "generate" and len(rest) == 1 and method == "POST":
+            self._generate_wg_server(router_id)
             return
-
-        if method == "POST" and path == "/api/actions/delete-wg":
-            self._action_delete_wg()
+        if action == "settings" and len(rest) == 1 and method == "POST":
+            self._update_wg_server(router_id)
             return
+        if action == "apply" and len(rest) == 1 and method == "POST":
+            self._apply_wg_server(router_id)
+            return
+        if action == "config" and len(rest) == 1 and method == "GET":
+            self._download_wg_server_config(router_id)
+            return
+        if action == "peers":
+            if len(rest) == 1 and method == "POST":
+                self._add_wg_peer(router_id)
+                return
+            if len(rest) == 2 and method == "DELETE":
+                self._delete_wg_peer(router_id, rest[1])
+                return
+            if len(rest) == 3 and rest[2] == "config" and method == "GET":
+                self._download_wg_peer_config(router_id, rest[1])
+                return
+        raise ApiError(404, "Не найдено")
 
+    def _route_amnezia(self, method, rest):
+        if not rest:
+            if method == "GET":
+                with STATE_LOCK:
+                    servers = [public_amnezia_server(s) for s in load_amnezia()["servers"]]
+                self._json(200, {"servers": servers})
+                return
+            if method == "POST":
+                self._create_amnezia_server()
+                return
+        server_id = rest[0]
+        if not ID_RE.match(server_id or ""):
+            raise ApiError(400, "Некорректный ID сервера AmneziaWG")
+        if len(rest) == 1 and method == "DELETE":
+            self._delete_amnezia_server(server_id)
+            return
+        if len(rest) == 2 and rest[1] == "toggle" and method == "POST":
+            self._toggle_amnezia_server(server_id)
+            return
+        if len(rest) >= 2 and rest[1] == "routers":
+            if len(rest) == 2 and method == "POST":
+                self._add_amnezia_router(server_id)
+                return
+            if len(rest) == 3 and method == "DELETE":
+                self._remove_amnezia_router(server_id, rest[2])
+                return
+            if len(rest) == 4 and rest[3] == "config" and method == "POST":
+                self._upload_amnezia_config(server_id, rest[2])
+                return
+        raise ApiError(404, "Не найдено")
+
+    def _route_groups(self, method, rest):
+        if not rest:
+            if method == "GET":
+                with STATE_LOCK:
+                    groups = [public_group(g) for g in load_groups()["groups"]]
+                self._json(200, {"groups": groups})
+                return
+            if method == "POST":
+                self._create_group()
+                return
+        group_id = rest[0]
+        if not ID_RE.match(group_id or ""):
+            raise ApiError(400, "Некорректный ID группы")
+        if len(rest) == 1 and method == "POST":
+            self._update_group(group_id)
+            return
+        if len(rest) == 1 and method == "DELETE":
+            self._delete_group(group_id)
+            return
+        if len(rest) == 2 and rest[1] == "apply" and method == "POST":
+            self._apply_group(group_id)
+            return
         raise ApiError(404, "Не найдено")
 
     #------------------------------------Статика------------------------------------
@@ -1203,6 +1822,28 @@ class Handler(BaseHTTPRequestHandler):
         if content_type.startswith("text/html"):
             headers["Content-Security-Policy"] = HTML_CSP
         self._send(200, body, content_type, headers)
+
+    #------------------------------------Состояние------------------------------------
+
+    def _get_state(self):
+        with STATE_LOCK:
+            routers = load_routers()
+            wg_servers = {}
+            for router in routers:
+                server = load_wg_server(router["id"])
+                wg_servers[router["id"]] = public_wg_server(server) if server else None
+            amnezia = [public_amnezia_server(s) for s in load_amnezia()["servers"]]
+            groups = [public_group(g) for g in load_groups()["groups"]]
+        self._json(
+            200,
+            {
+                "routers": [public_router(r) for r in routers],
+                "wg_servers": wg_servers,
+                "amnezia_servers": amnezia,
+                "groups": groups,
+                "doh_options": DOH_SERVERS,
+            },
+        )
 
     #------------------------------------Роутеры------------------------------------
 
@@ -1226,9 +1867,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(login) > 128 or len(password) > 256:
             raise ApiError(400, "Слишком длинный логин или пароль")
 
-        name = str(data.get("name") or "").strip() or ip
-        if len(name) > 80:
-            raise ApiError(400, "Имя роутера — не длиннее 80 символов")
+        name = normalize_label(data.get("name"), "имя роутера", max_len=80, default=ip)
 
         with STATE_LOCK:
             routers = load_routers()
@@ -1249,6 +1888,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json(201, {"router": public_router(router)})
 
     def _delete_router(self, router_id):
+        if not ID_RE.match(router_id or ""):
+            raise ApiError(400, "Некорректный ID роутера")
         with STATE_LOCK:
             routers = load_routers()
             target = next((r for r in routers if r["id"] == router_id), None)
@@ -1256,90 +1897,111 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "Роутер не найден")
             routers = [r for r in routers if r["id"] != router_id]
             save_routers(routers)
+
+            wg_path = wg_server_path(router_id)
+            if wg_path.exists():
+                wg_path.unlink()
+
+            amnezia = load_amnezia()
+            changed_amnezia = False
+            for server in amnezia["servers"]:
+                if router_id in server.get("routers", {}):
+                    server["routers"].pop(router_id, None)
+                    server["updated"] = now_iso()
+                    changed_amnezia = True
+                    conf_path = amnezia_conf_path(server["id"], router_id)
+                    if conf_path.exists():
+                        conf_path.unlink()
+            if changed_amnezia:
+                save_amnezia(amnezia)
+
+            groups_data = load_groups()
+            changed_groups = False
+            for group in groups_data["groups"]:
+                if router_id in group.get("router_ids", []):
+                    group["router_ids"] = [rid for rid in group["router_ids"] if rid != router_id]
+                    group["updated"] = now_iso()
+                    group["dirty"] = True
+                    changed_groups = True
+            if changed_groups:
+                save_groups(groups_data)
+
         log.info("Удалён роутер %s (%s)", target.get("name") or target["ip"], target["ip"])
         self._json(200, {"ok": True})
 
-    def _router_interfaces(self, router_id, query):
-        with STATE_LOCK:
-            router = next((r for r in load_routers() if r["id"] == router_id), None)
-        if router is None:
-            raise ApiError(404, "Роутер не найден")
-        iface_type = (query.get("type") or ["Wireguard"])[0]
-        if not INTERFACE_TYPE_RE.match(iface_type):
-            raise ApiError(400, "Некорректный тип интерфейса")
-        with OP_LOCK:
-            rc, output = invoke_gokeenapi(
-                router, ["show-interfaces", "--type", iface_type], timeout=TIMEOUT_SHORT
-            )
-        interfaces = list(dict.fromkeys(IFACE_LINE_RE.findall(output)))
-        self._json(
-            200,
-            {
-                "ok": rc == 0,
-                "exit_code": rc,
-                "type": iface_type,
-                "interfaces": interfaces,
-                "output": output,
-            },
-        )
-
     #------------------------------------WireGuard-сервер------------------------------------
 
-    def _get_server(self):
+    def _get_wg_server(self, router_id):
+        require_router(router_id)
         with STATE_LOCK:
-            server = load_server()
+            server = load_wg_server(router_id)
         self._json(
             200,
             {
                 "configured": server is not None,
-                "server": public_server(server) if server is not None else None,
+                "server": public_wg_server(server) if server is not None else None,
             },
         )
 
-    def _save_server(self):
+    def _generate_wg_server(self, router_id):
+        require_router(router_id)
         data = self._read_json()
         with STATE_LOCK:
-            existing = load_server()
-            server = apply_server_settings(data, existing)
-            save_server(server)
-        log.info("%s WireGuard-сервер %s", "Обновлён" if existing else "Создан", server["name"])
-        self._json(201 if existing is None else 200, {"server": public_server(server)})
+            existing = load_wg_server(router_id)
+            if existing is not None and not data.get("replace"):
+                raise ApiError(
+                    409,
+                    "Для этого роутера уже настроен WireGuard-сервер. "
+                    "Подтвердите замену (replace=true), чтобы создать новый через генератор.",
+                )
+            server = build_wg_server(router_id, data, existing=None)
+            save_wg_server(server)
+        log.info("Сгенерирован WireGuard-сервер %s для роутера %s", server["name"], router_id)
+        self._json(201, {"server": public_wg_server(server)})
 
-    def _download_server_config(self):
-        with STATE_LOCK:
-            server = load_server()
-        if server is None:
-            raise ApiError(404, "WireGuard-сервер не настроен")
-        filename = f"{server['name']}.conf"
-        self._send(
-            200,
-            build_server_conf(server),
-            "text/plain; charset=utf-8",
-            {
-                "Cache-Control": "no-store",
-                "Content-Disposition": f'attachment; filename="{filename}"',
-            },
-        )
-
-    def _add_peer(self):
+    def _update_wg_server(self, router_id):
+        require_router(router_id)
         data = self._read_json()
         with STATE_LOCK:
-            server = load_server()
+            existing = load_wg_server(router_id)
+            if existing is None:
+                raise ApiError(404, "Для этого роутера ещё не создан WireGuard-сервер")
+            server = build_wg_server(router_id, data, existing=existing)
+            save_wg_server(server)
+        log.info("Сохранены настройки WireGuard-сервера %s для роутера %s", server["name"], router_id)
+        self._json(200, {"server": public_wg_server(server)})
+
+    def _delete_wg_server(self, router_id):
+        require_router(router_id)
+        with STATE_LOCK:
+            path = wg_server_path(router_id)
+            if not path.is_file():
+                raise ApiError(404, "Для этого роутера ещё не создан WireGuard-сервер")
+            path.unlink()
+        log.info("Удалены локальные настройки WireGuard-сервера роутера %s", router_id)
+        self._json(200, {"ok": True})
+
+    def _add_wg_peer(self, router_id):
+        require_router(router_id)
+        data = self._read_json()
+        with STATE_LOCK:
+            server = load_wg_server(router_id)
             if server is None:
-                raise ApiError(400, "Сначала создайте WireGuard-сервер")
+                raise ApiError(400, "Сначала создайте WireGuard-сервер для этого роутера")
             peer = add_peer_to_server(server, data)
-            save_server(server)
+            save_wg_server(server)
         log.info("Добавлен пир %s (%s) на сервер %s", peer["name"], peer["allowed_ip"], server["name"])
-        self._json(201, {"peer": public_peer(peer), "server": public_server(server)})
+        self._json(201, {"peer": public_peer(peer), "server": public_wg_server(server)})
 
     def _validate_peer_id(self, peer_id):
-        if not PEER_ID_RE.match(peer_id or ""):
+        if not ID_RE.match(peer_id or ""):
             raise ApiError(400, "Некорректный ID пира")
 
-    def _delete_peer(self, peer_id):
+    def _delete_wg_peer(self, router_id, peer_id):
+        require_router(router_id)
         self._validate_peer_id(peer_id)
         with STATE_LOCK:
-            server = load_server()
+            server = load_wg_server(router_id)
             if server is None:
                 raise ApiError(404, "WireGuard-сервер не настроен")
             peer = find_peer(server, peer_id)
@@ -1347,21 +2009,23 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "Пир не найден")
             server["peers"] = [p for p in server["peers"] if p.get("id") != peer_id]
             server["updated"] = now_iso()
-            save_server(server)
-        log.info("Удалён пир %s (%s) с сервера %s", peer["name"], peer["allowed_ip"], server["name"])
-        self._json(200, {"ok": True, "server": public_server(server)})
+            server["dirty"] = True
+            save_wg_server(server)
+        log.info("Удалён пир %s с сервера %s", peer["name"], server["name"])
+        self._json(200, {"ok": True, "server": public_wg_server(server)})
 
-    def _download_peer_config(self, peer_id):
+    def _download_wg_peer_config(self, router_id, peer_id):
+        require_router(router_id)
         self._validate_peer_id(peer_id)
         with STATE_LOCK:
-            server = load_server()
+            server = load_wg_server(router_id)
             if server is None:
                 raise ApiError(404, "WireGuard-сервер не настроен")
             peer = find_peer(server, peer_id)
             if peer is None:
                 raise ApiError(404, "Пир не найден")
             content = build_peer_client_conf(server, peer)
-        filename = f"{peer['name']}.conf"
+        filename = f"{safe_filename(peer['name'], 'peer')}.conf"
         self._send(
             200,
             content,
@@ -1372,193 +2036,527 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
 
-    def _publish_peer_config(self, peer_id):
-        self._validate_peer_id(peer_id)
-        data = self._read_json()
+    def _download_wg_server_config(self, router_id):
+        require_router(router_id)
         with STATE_LOCK:
-            server = load_server()
+            server = load_wg_server(router_id)
             if server is None:
                 raise ApiError(404, "WireGuard-сервер не настроен")
-            peer = find_peer(server, peer_id)
-            if peer is None:
-                raise ApiError(404, "Пир не найден")
-            raw_name = data.get("name") or peer["name"]
-            name = normalize_conf_name(str(raw_name))
-            content = build_peer_client_conf(server, peer)
-            validate_wg_conf(content)
-            path = save_conf_file(name, content)
-            summary = summarize_wg_conf(content)
-        log.info("Конфиг пира %s сохранён в конфиги роутеров как %s", peer["name"], name)
-        self._json(
-            201,
+            content = build_server_conf(server)
+        filename = f"{safe_filename(server['name'], 'wg-server')}.conf"
+        self._send(
+            200,
+            content,
+            "text/plain; charset=utf-8",
             {
-                "config": {
-                    "name": name,
-                    "filename": f"{name}.conf",
-                    "size": len(content.encode("utf-8")),
-                    "modified": parse_iso_mtime(path),
-                    **summary,
-                }
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{filename}"',
             },
         )
 
-    #------------------------------------WireGuard-конфиги------------------------------------
+    def _apply_wg_server(self, router_id):
+        router = require_router(router_id)
+        with STATE_LOCK:
+            server = load_wg_server(router_id)
+        if server is None:
+            raise ApiError(404, "Для этого роутера ещё не создан WireGuard-сервер")
 
-    def _upload_config(self):
+        result = {"router_id": router["id"], "router_name": router.get("name") or router["ip"],
+                  "router_ip": router["ip"], "ok": False, "output": ""}
+        with OP_LOCK:
+            try:
+                output = apply_wg_server_to_router(router, server)
+                result["ok"] = True
+                result["output"] = output
+            except RciError as exc:
+                result["output"] = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                log.exception("Ошибка применения WireGuard-сервера на %s", router["ip"])
+                result["output"] = str(exc)
+        if result["ok"]:
+            with STATE_LOCK:
+                current = load_wg_server(router_id)
+                if current is not None:
+                    current["applied_at"] = now_iso()
+                    current["dirty"] = False
+                    save_wg_server(current)
+        self._json(200, {"ok": result["ok"], "results": [result]})
+
+    #------------------------------------AmneziaWG 3.1------------------------------------
+
+    def _create_amnezia_server(self):
+        data = self._read_json()
+        name = normalize_label(data.get("name"), "название сервера AmneziaWG", max_len=64)
+        with STATE_LOCK:
+            store = load_amnezia()
+            if any(s.get("name", "").lower() == name.lower() for s in store["servers"]):
+                raise ApiError(409, f"Сервер AmneziaWG с именем «{name}» уже существует")
+            routers_by_id = {r["id"]: r for r in load_routers()}
+            raw_ids = data.get("router_ids", [])
+            router_ids = normalize_group_router_ids(
+                raw_ids, routers_by_id, require_nonempty=False
+            )
+            timestamp = now_iso()
+            server = {
+                "id": uuid.uuid4().hex[:12],
+                "name": name,
+                "enabled": False,
+                "routers": {
+                    rid: {
+                        "interface_id": "",
+                        "config_filename": "",
+                        "uploaded_at": "",
+                        "applied_at": "",
+                    }
+                    for rid in router_ids
+                },
+                "created": timestamp,
+                "updated": timestamp,
+            }
+            store["servers"].append(server)
+            save_amnezia(store)
+        log.info("Добавлен сервер AmneziaWG %s (%s)", name, server["id"])
+        self._json(201, {"server": public_amnezia_server(server)})
+
+    def _delete_amnezia_server(self, server_id):
+        with STATE_LOCK:
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "Сервер AmneziaWG не найден")
+            routers_by_id = {r["id"]: r for r in load_routers()}
+            assignments = dict(server.get("routers") or {})
+            was_enabled = bool(server.get("enabled"))
+            name = server["name"]
+
+        results = []
+        if was_enabled:
+            with OP_LOCK:
+                for router_id, assignment in assignments.items():
+                    router = routers_by_id.get(router_id)
+                    if not router:
+                        continue
+                    result = {
+                        "router_id": router["id"],
+                        "router_name": router.get("name") or router["ip"],
+                        "router_ip": router["ip"],
+                        "ok": False,
+                        "output": "",
+                    }
+                    try:
+                        result["output"] = disable_amnezia_on_router(router, {"name": name}, assignment)
+                        result["ok"] = True
+                    except Exception as exc:  # noqa: BLE001
+                        result["output"] = str(exc)
+                    results.append(result)
+
+        with STATE_LOCK:
+            store = load_amnezia()
+            store["servers"] = [s for s in store["servers"] if s.get("id") != server_id]
+            save_amnezia(store)
+        shutil.rmtree(amnezia_conf_dir(server_id), ignore_errors=True)
+        log.info("Удалён сервер AmneziaWG %s", name)
+        self._json(200, {"ok": all(r["ok"] for r in results), "results": results})
+
+    def _add_amnezia_router(self, server_id):
+        data = self._read_json()
+        router_id = str(data.get("router_id") or "")
+        if not ID_RE.match(router_id):
+            raise ApiError(400, "Некорректный ID роутера")
+        with STATE_LOCK:
+            if find_router(router_id) is None:
+                raise ApiError(404, "Роутер не найден")
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "Сервер AmneziaWG не найден")
+            if router_id in server.setdefault("routers", {}):
+                raise ApiError(409, "Роутер уже назначен этому серверу")
+            server["routers"][router_id] = {
+                "interface_id": "",
+                "config_filename": "",
+                "uploaded_at": "",
+                "applied_at": "",
+            }
+            server["updated"] = now_iso()
+            save_amnezia(store)
+        self._json(201, {"server": public_amnezia_server(server)})
+
+    def _remove_amnezia_router(self, server_id, router_id):
+        if not ID_RE.match(router_id):
+            raise ApiError(400, "Некорректный ID роутера")
+        with STATE_LOCK:
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "Сервер AmneziaWG не найден")
+            assignment = (server.get("routers") or {}).get(router_id)
+            if assignment is None:
+                raise ApiError(404, "Роутер не назначен этому серверу")
+            router = find_router(router_id)
+            enabled = bool(server.get("enabled"))
+            name = server["name"]
+
+        results = []
+        if enabled and router is not None:
+            with OP_LOCK:
+                result = {
+                    "router_id": router["id"],
+                    "router_name": router.get("name") or router["ip"],
+                    "router_ip": router["ip"],
+                    "ok": False,
+                    "output": "",
+                }
+                try:
+                    result["output"] = disable_amnezia_on_router(
+                        router, {"name": name}, assignment
+                    )
+                    result["ok"] = True
+                except Exception as exc:  # noqa: BLE001
+                    result["output"] = str(exc)
+                results.append(result)
+            if not result["ok"]:
+                self._json(200, {"ok": False, "results": results, "server": public_amnezia_server(server)})
+                return
+
+        with STATE_LOCK:
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is not None:
+                (server.get("routers") or {}).pop(router_id, None)
+                server["updated"] = now_iso()
+                save_amnezia(store)
+        conf_path = amnezia_conf_path(server_id, router_id)
+        if conf_path.exists():
+            conf_path.unlink()
+        self._json(200, {"ok": True, "results": results, "server": public_amnezia_server(server)})
+
+    def _upload_amnezia_config(self, server_id, router_id):
+        if not ID_RE.match(router_id):
+            raise ApiError(400, "Некорректный ID роутера")
         data = self._read_json()
         content = data.get("content")
         if not isinstance(content, str) or not content.strip():
             raise ApiError(400, "Файл конфигурации пуст")
-        raw_bytes = content.encode("utf-8")
-        if len(raw_bytes) > MAX_CONF_BYTES:
-            raise ApiError(413, "Конфигурация слишком большая (максимум 128 КБ)")
+        if len(content.encode("utf-8")) > MAX_CONF_BYTES:
+            raise ApiError(413, "Конфигурация слишком большая (максимум 256 КБ)")
         normalized = content.replace("\r\n", "\n").replace("\r", "\n")
         if not normalized.endswith("\n"):
             normalized += "\n"
-        validate_wg_conf(normalized)
-
-        raw_name = data.get("name")
-        if not raw_name:
-            raw_name = "wg-config"
-        name = normalize_conf_name(str(raw_name))
-
-        with STATE_LOCK:
-            path = save_conf_file(name, normalized)
-            summary = summarize_wg_conf(normalized)
-        log.info("Загружен WireGuard-конфиг %s", name)
-        self._json(
-            201,
-            {
-                "config": {
-                    "name": name,
-                    "filename": f"{name}.conf",
-                    "size": len(raw_bytes),
-                    "modified": parse_iso_mtime(path),
-                    **summary,
-                }
-            },
+        validate_amnezia_conf(normalized)
+        filename = normalize_label(
+            data.get("filename"), "имя файла", max_len=128, default=f"{safe_filename(router_id)}.conf"
         )
 
-    def _generate_config(self):
-        data = self._read_json()
-        content = build_generated_conf(data)
-        if len(content.encode("utf-8")) > MAX_CONF_BYTES:
-            raise ApiError(413, "Сгенерированная конфигурация слишком большая")
-        validate_wg_conf(content)
-
-        raw_name = str(data.get("name") or "").strip()
-        if raw_name:
-            name = normalize_conf_name(raw_name)
-        else:
-            name = ""
         with STATE_LOCK:
-            if name:
-                path = save_conf_file(name, content)
-            else:
-                for _ in range(16):
-                    candidate = f"wg-{uuid.uuid4().hex[:8]}"
-                    if not (WG_DIR / f"{candidate}.conf").exists():
-                        name = candidate
-                        break
-                if not name:
-                    raise ApiError(500, "Не удалось подобрать свободное имя конфига")
-                path = save_conf_file(name, content)
-            summary = summarize_wg_conf(content)
-        log.info("Сгенерирован WireGuard-конфиг %s", name)
-        self._json(
-            201,
-            {
-                "config": {
-                    "name": name,
-                    "filename": f"{name}.conf",
-                    "size": len(content.encode("utf-8")),
-                    "modified": parse_iso_mtime(path),
-                    **summary,
-                }
-            },
-        )
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "Сервер AmneziaWG не найден")
+            if router_id not in (server.get("routers") or {}):
+                raise ApiError(404, "Роутер не назначен этому серверу")
+            if find_router(router_id) is None:
+                raise ApiError(404, "Роутер не найден")
+            assignment = server["routers"][router_id]
+            assignment["config_filename"] = filename
+            assignment["uploaded_at"] = now_iso()
+            server["updated"] = now_iso()
+            server["enabled"] = bool(server.get("enabled"))
+            save_amnezia(store)
 
-    def _delete_config(self, raw_name):
+        conf_dir = amnezia_conf_dir(server_id)
+        conf_dir.mkdir(parents=True, exist_ok=True)
         try:
-            name = normalize_conf_name(raw_name)
-        except ApiError:
-            raise ApiError(400, "Некорректное имя конфига")
+            os.chmod(conf_dir, 0o700)
+        except OSError:
+            pass
+        atomic_write_text(amnezia_conf_path(server_id, router_id), normalized, mode=0o600)
+        log.info("Загружен конфиг AmneziaWG %s для сервера %s, роутер %s", filename, server["name"], router_id)
+
+        results = []
+        if server.get("enabled"):
+            router = require_router(router_id)
+            with OP_LOCK:
+                result = {
+                    "router_id": router["id"],
+                    "router_name": router.get("name") or router["ip"],
+                    "router_ip": router["ip"],
+                    "ok": False,
+                    "output": "",
+                }
+                try:
+                    interface_id, output = apply_amnezia_to_router(router, server, assignment)
+                    result["ok"] = True
+                    result["output"] = output
+                    with STATE_LOCK:
+                        store2 = load_amnezia()
+                        server2 = find_amnezia_server(store2, server_id)
+                        if server2 is not None:
+                            assignment2 = (server2.get("routers") or {}).get(router_id)
+                            if assignment2 is not None:
+                                assignment2["interface_id"] = interface_id
+                                assignment2["applied_at"] = now_iso()
+                                save_amnezia(store2)
+                except Exception as exc:  # noqa: BLE001
+                    result["output"] = str(exc)
+            results.append(result)
+
         with STATE_LOCK:
-            path = WG_DIR / f"{name}.conf"
-            if not path.is_file():
-                raise ApiError(404, f"WireGuard-конфиг «{name}» не найден")
-            path.unlink()
-        log.info("Удалён WireGuard-конфиг %s", name)
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+        self._json(
+            200,
+            {
+                "ok": all(r["ok"] for r in results) if results else True,
+                "server": public_amnezia_server(server) if server else None,
+                "results": results,
+            },
+        )
+
+    def _toggle_amnezia_server(self, server_id):
+        data = self._read_json()
+        enabled = data.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ApiError(400, "Поле enabled должно быть true или false")
+
+        with STATE_LOCK:
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "Сервер AmneziaWG не найден")
+            assignments = dict(server.get("routers") or {})
+            routers_by_id = {r["id"]: r for r in load_routers()}
+        if not assignments:
+            raise ApiError(400, "К серверу AmneziaWG не добавлено ни одного роутера")
+
+        results = []
+        applied_ids = []
+        disabled_ids = []
+        with OP_LOCK:
+            for router_id, assignment in assignments.items():
+                router = routers_by_id.get(router_id)
+                if router is None:
+                    results.append(
+                        {
+                            "router_id": router_id,
+                            "router_name": router_id,
+                            "router_ip": "",
+                            "ok": False,
+                            "output": "Роутер не найден среди добавленных",
+                        }
+                    )
+                    continue
+                result = {
+                    "router_id": router["id"],
+                    "router_name": router.get("name") or router["ip"],
+                    "router_ip": router["ip"],
+                    "ok": False,
+                    "output": "",
+                }
+                if enabled:
+                    try:
+                        interface_id, output = apply_amnezia_to_router(router, server, assignment)
+                        result["ok"] = True
+                        result["output"] = output
+                        applied_ids.append((router_id, interface_id))
+                    except Exception as exc:  # noqa: BLE001
+                        result["output"] = str(exc)
+                else:
+                    try:
+                        result["output"] = disable_amnezia_on_router(router, server, assignment)
+                        result["ok"] = True
+                        disabled_ids.append(router_id)
+                    except Exception as exc:  # noqa: BLE001
+                        result["output"] = str(exc)
+                results.append(result)
+
+        all_ok = bool(results) and all(r["ok"] for r in results)
+
+        # Если при включении часть роутеров не применилась — откатываем успешные,
+        # чтобы состояние переключателя соответствовало реальности.
+        if enabled and not all_ok and applied_ids:
+            with OP_LOCK:
+                for router_id, interface_id in applied_ids:
+                    router = routers_by_id.get(router_id)
+                    if router is None:
+                        continue
+                    try:
+                        client = RciClient(router)
+                        rci_delete_interface(client, interface_id)
+                        rci_save_config(client)
+                    except Exception:  # noqa: BLE001
+                        log.exception("Не удалось откатить интерфейс %s на %s", interface_id, router["ip"])
+
+        with STATE_LOCK:
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is not None:
+                for router_id, interface_id in applied_ids:
+                    assignment = (server.get("routers") or {}).get(router_id)
+                    if assignment is not None and enabled and all_ok:
+                        assignment["interface_id"] = interface_id
+                        assignment["applied_at"] = now_iso()
+                if not enabled and all_ok:
+                    for router_id in disabled_ids:
+                        assignment = (server.get("routers") or {}).get(router_id)
+                        if assignment is not None:
+                            assignment["interface_id"] = ""
+                            assignment["applied_at"] = ""
+                if enabled:
+                    server["enabled"] = all_ok
+                else:
+                    server["enabled"] = not all_ok
+                server["updated"] = now_iso()
+                save_amnezia(store)
+            public_server = public_amnezia_server(server) if server else None
+        log.info(
+            "AmneziaWG %s: enabled=%s, роутеров=%d, успешно=%d",
+            server_id,
+            enabled,
+            len(results),
+            sum(1 for r in results if r["ok"]),
+        )
+        self._json(
+            200,
+            {
+                "ok": all_ok,
+                "results": results,
+                "server": public_server,
+            },
+        )
+
+    #------------------------------------Группы роутеров------------------------------------
+
+    def _create_group(self):
+        data = self._read_json()
+        name = normalize_label(data.get("name"), "название группы", max_len=80)
+        settings = normalize_group_settings(data.get("settings") or {})
+        with STATE_LOCK:
+            store = load_groups()
+            if any(g.get("name", "").lower() == name.lower() for g in store["groups"]):
+                raise ApiError(409, f"Группа с именем «{name}» уже существует")
+            routers_by_id = {r["id"]: r for r in load_routers()}
+            router_ids = normalize_group_router_ids(data.get("router_ids", []), routers_by_id)
+            timestamp = now_iso()
+            group = {
+                "id": uuid.uuid4().hex[:12],
+                "name": name,
+                "router_ids": router_ids,
+                "settings": settings,
+                "created": timestamp,
+                "updated": timestamp,
+                "applied_at": "",
+                "last_attempt": "",
+                "dirty": True,
+            }
+            store["groups"].append(group)
+            save_groups(store)
+        log.info("Создана группа роутеров %s (%s)", name, group["id"])
+        self._json(201, {"group": public_group(group)})
+
+    def _update_group(self, group_id):
+        data = self._read_json()
+        with STATE_LOCK:
+            store = load_groups()
+            group = find_group(store, group_id)
+            if group is None:
+                raise ApiError(404, "Группа не найдена")
+            name = normalize_label(
+                data.get("name"), "название группы", max_len=80, default=group["name"]
+            )
+            if any(
+                g.get("id") != group_id and g.get("name", "").lower() == name.lower()
+                for g in store["groups"]
+            ):
+                raise ApiError(409, f"Группа с именем «{name}» уже существует")
+            settings_data = data.get("settings")
+            if settings_data is None:
+                settings = normalize_group_settings(group.get("settings") or {})
+            else:
+                settings = normalize_group_settings(settings_data)
+            routers_by_id = {r["id"]: r for r in load_routers()}
+            if "router_ids" in data:
+                router_ids = normalize_group_router_ids(data.get("router_ids"), routers_by_id)
+            else:
+                router_ids = [rid for rid in group.get("router_ids", []) if rid in routers_by_id]
+                if not router_ids:
+                    raise ApiError(400, "Выберите хотя бы один роутер")
+            group.update(
+                {
+                    "name": name,
+                    "router_ids": router_ids,
+                    "settings": settings,
+                    "updated": now_iso(),
+                    "dirty": True,
+                }
+            )
+            save_groups(store)
+        log.info("Обновлена группа роутеров %s", name)
+        self._json(200, {"group": public_group(group)})
+
+    def _delete_group(self, group_id):
+        with STATE_LOCK:
+            store = load_groups()
+            group = find_group(store, group_id)
+            if group is None:
+                raise ApiError(404, "Группа не найдена")
+            store["groups"] = [g for g in store["groups"] if g.get("id") != group_id]
+            save_groups(store)
+        log.info("Удалена группа роутеров %s", group.get("name"))
         self._json(200, {"ok": True})
 
-    #------------------------------------Действия------------------------------------
+    def _apply_group(self, group_id):
+        with STATE_LOCK:
+            store = load_groups()
+            group = find_group(store, group_id)
+            if group is None:
+                raise ApiError(404, "Группа не найдена")
+            settings = dict(group.get("settings") or {})
+            routers_by_id = {r["id"]: r for r in load_routers()}
+            router_ids = [rid for rid in group.get("router_ids", []) if rid in routers_by_id]
+            if not router_ids:
+                raise ApiError(400, "В группе нет добавленных роутеров")
+            name = group["name"]
 
-    def _action_add_wg(self):
-        data = self._read_json()
-        config_name = normalize_conf_name(str(data.get("config") or ""))
-        interface_name = str(data.get("interface_name") or "").strip()
-        if interface_name and not CONF_NAME_RE.match(interface_name):
-            raise ApiError(
-                400,
-                "Недопустимое имя интерфейса: латиница, цифры, точка, дефис, "
-                "подчёркивание (до 64 символов)",
-            )
-        targets = resolve_targets(data.get("router"))
-        path = conf_path(config_name)
+        results = []
+        with OP_LOCK:
+            for router_id in router_ids:
+                router = routers_by_id[router_id]
+                result = {
+                    "router_id": router["id"],
+                    "router_name": router.get("name") or router["ip"],
+                    "router_ip": router["ip"],
+                    "ok": False,
+                    "output": "",
+                }
+                try:
+                    result["output"] = apply_group_settings_to_router(router, settings)
+                    result["ok"] = True
+                except RciError as exc:
+                    result["output"] = str(exc)
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("Ошибка применения группы %s на %s", name, router["ip"])
+                    result["output"] = str(exc)
+                results.append(result)
 
-        def action(router):
-            args = ["add-awg", "--conf-file", str(path)]
-            if interface_name:
-                args += ["--name", interface_name]
-            rc, output = invoke_gokeenapi(router, args, timeout=TIMEOUT_ADD_WG)
-            return {"ok": rc == 0, "exit_code": rc, "output": output}
-
-        results = apply_to_routers(targets, action)
+        all_ok = all(r["ok"] for r in results)
+        with STATE_LOCK:
+            store = load_groups()
+            group = find_group(store, group_id)
+            if group is not None:
+                group["last_attempt"] = now_iso()
+                if all_ok:
+                    group["applied_at"] = now_iso()
+                    group["dirty"] = False
+                save_groups(store)
+            public = public_group(group) if group else None
         log.info(
-            "add-awg config=%s интерфейс=%s роутеров=%d успешно=%d",
-            config_name,
-            interface_name or "(авто)",
+            "Применена группа %s: роутеров=%d, успешно=%d",
+            name,
             len(results),
             sum(1 for r in results if r["ok"]),
         )
-        self._json(200, {"ok": all(r["ok"] for r in results), "results": results})
-
-    def _action_delete_wg(self):
-        data = self._read_json()
-        interface_id = str(data.get("interface_id") or "").strip()
-        if not interface_id:
-            raise ApiError(400, "Укажите ID интерфейса, например Wireguard0")
-        if not INTERFACE_ID_RE.match(interface_id):
-            raise ApiError(400, "Недопустимый ID интерфейса")
-        targets = resolve_targets(data.get("router"))
-
-        def action(router):
-            rc_down, out_down = invoke_gokeenapi(
-                router, ["exec", "interface", interface_id, "down"], timeout=TIMEOUT_SHORT
-            )
-            rc_del, out_del = invoke_gokeenapi(
-                router, ["exec", "no", "interface", interface_id], timeout=TIMEOUT_SHORT
-            )
-            parts = []
-            if out_down:
-                parts.append(out_down)
-            if out_del and out_del != out_down:
-                parts.append(out_del)
-            output = "\n".join(parts)
-            return {
-                "ok": rc_del == 0,
-                "exit_code": rc_del,
-                "output": output,
-            }
-
-        results = apply_to_routers(targets, action)
-        log.info(
-            "delete-wg interface=%s роутеров=%d успешно=%d",
-            interface_id,
-            len(results),
-            sum(1 for r in results if r["ok"]),
-        )
-        self._json(200, {"ok": all(r["ok"] for r in results), "results": results})
+        self._json(200, {"ok": all_ok, "results": results, "group": public})
 
 
 def main():

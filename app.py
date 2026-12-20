@@ -74,7 +74,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_SERVERS_DIR = DATA_DIR / "wg-servers"
@@ -1462,7 +1462,8 @@ def apply_wg_server_to_router(router, server):
     interfaces = rci_get_interfaces(client)
     stored_id = server.get("applied_interface_id", "")
     display_name = server.get("display_name") or server["name"]
-    expected_description = f"WireGuard server {display_name}"
+    expected_description = display_name
+    legacy_description = f"WireGuard server {display_name}"
     existing_id = ""
     if stored_id and stored_id in interfaces:
         info = interfaces.get(stored_id) or {}
@@ -1477,7 +1478,7 @@ def apply_wg_server_to_router(router, server):
                 continue
             if str(info.get("type", "")).lower() != "wireguard":
                 continue
-            if str(info.get("description", "")).strip() == expected_description:
+            if str(info.get("description", "")).strip() in (expected_description, legacy_description):
                 existing_id = iface_id
                 output.append(
                     f"Найден существующий интерфейс этого сервера — обновляется без создания нового"

@@ -2006,6 +2006,17 @@ def apply_wg_server_to_router(router, server):
 
 #------------------------------------Применение AmneziaWG 3.1------------------------------------
 
+def enable_amnezia_nat(client, interface_id):
+    try:
+        client.post_rci(
+            {"ip": {"nat": {"interface": interface_id}}},
+            timeout=RCI_TIMEOUT,
+        )
+        return f"Включён NAT для интерфейса {interface_id}"
+    except RciError as exc:
+        return f"Предупреждение: NAT не включён для интерфейса {interface_id} ({exc})"
+
+
 def apply_amnezia_to_router(router, server, assignment):
     server_id = server["id"]
     router_id = router["id"]
@@ -2042,6 +2053,7 @@ def apply_amnezia_to_router(router, server, assignment):
             {"interface": {stored_iface: {"ip": {"global": {"auto": True}}}}},
             timeout=RCI_TIMEOUT,
         )
+        output.append(enable_amnezia_nat(client, stored_iface))
         client.post_rci(
             {"interface": {stored_iface: {"up": True}}},
             timeout=RCI_TIMEOUT,
@@ -2090,6 +2102,8 @@ def apply_amnezia_to_router(router, server, assignment):
         timeout=RCI_TIMEOUT,
     )
     output.append("Включена маршрутизация через подключение (ip global auto)")
+
+    output.append(enable_amnezia_nat(client, created))
 
     client.post_rci(
         {"interface": {created: {"up": True}}},

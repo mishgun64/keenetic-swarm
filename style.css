@@ -410,3 +410,18 @@ pre {
 }
 .domain-list-item[open] summary { border-bottom: 1px solid var(--border); }
 .domain-list-editor { padding: 14px 16px; display: grid; gap: 10px; }
+
+.router-domain-overrides {
+  margin-top: 12px;
+  display: grid;
+  gap: 6px;
+}
+.router-domain-overrides h4 { margin: 0; font-size: 14px; }
+.router-domain-overrides > .hint { margin: 0; }
+.router-domain-override {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0;
+}
+.router-domain-override summary { padding: 10px 12px; }
+.router-domain-override .domain-list-editor { padding: 10px 12px; }

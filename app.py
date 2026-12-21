@@ -47,6 +47,8 @@ KEENETIC_UI_PASSWORD.
   POST   /api/amnezia/servers/<sid>/routers/<rid>/config  загрузить .conf (файл или текст)
   POST   /api/amnezia/servers/<sid>/toggle   включить/выключить на роутерах
   POST   /api/amnezia/servers/<sid>/routers/<rid>/domain-lists   выбор списков роутера
+  POST   /api/amnezia/servers/<sid>/routers/<rid>/domain-lists/<lid>  изменить домены списка для роутера
+  DELETE /api/amnezia/servers/<sid>/routers/<rid>/domain-lists/<lid>  сбросить изменения доменов роутера
   POST   /api/amnezia/servers/<sid>/routers/<rid>/domain-routes  применить DNS-маршруты
   GET    /api/domain-lists                   общие списки доменов
   POST   /api/domain-lists                   добавить/изменить/удалить/восстановить списки
@@ -1017,6 +1019,60 @@ def normalize_selected_domain_list_ids(value, lists):
     return selected
 
 
+def normalize_domain_list_override(raw):
+    """Нормализует изменения доменов списка для конкретного роутера."""
+    if not isinstance(raw, dict):
+        return {"added": [], "removed": []}
+    try:
+        added = normalize_domain_entries(raw.get("added") or [])
+        removed = normalize_domain_entries(raw.get("removed") or [])
+    except ApiError:
+        return {"added": [], "removed": []}
+    added_set = set(added)
+    removed = [entry for entry in removed if entry not in added_set]
+    return {"added": added, "removed": removed}
+
+
+def normalize_domain_list_overrides(value):
+    """Нормализует словарь {list_id: {added, removed}} для роутера."""
+    if not isinstance(value, dict):
+        return {}
+    overrides = {}
+    for raw_list_id, raw in value.items():
+        list_id = str(raw_list_id or "").strip()
+        if not DOMAIN_LIST_ID_RE.match(list_id):
+            continue
+        normalized = normalize_domain_list_override(raw)
+        if normalized["added"] or normalized["removed"]:
+            overrides[list_id] = normalized
+    return overrides
+
+
+def merge_domain_list_domains(base_domains, override):
+    """Возвращает итоговые домены списка: базовые - removed + added."""
+    base = [str(item) for item in (base_domains or []) if str(item)]
+    override = override if isinstance(override, dict) else {}
+    removed = {
+        str(item)
+        for item in (override.get("removed") or [])
+        if isinstance(item, str)
+    }
+    added = [str(item) for item in (override.get("added") or []) if isinstance(item, str)]
+    result = []
+    seen = set()
+    for entry in base:
+        if entry in removed or entry in seen:
+            continue
+        seen.add(entry)
+        result.append(entry)
+    for entry in added:
+        if entry in removed or entry in seen:
+            continue
+        seen.add(entry)
+        result.append(entry)
+    return result
+
+
 def _flatten_github_listing(value):
     if isinstance(value, list):
         for item in value:
@@ -1117,6 +1173,12 @@ def load_amnezia():
             continue
         if not isinstance(item.get("routers"), dict):
             item["routers"] = {}
+        for assignment in item["routers"].values():
+            if not isinstance(assignment, dict):
+                continue
+            assignment["domain_list_overrides"] = normalize_domain_list_overrides(
+                assignment.get("domain_list_overrides")
+            )
         cleaned.append(item)
     return {"servers": cleaned}
 
@@ -1147,6 +1209,7 @@ def new_amnezia_assignment():
         "uploaded_at": "",
         "applied_at": "",
         "excluded_domain_lists": [],
+        "domain_list_overrides": {},
         "domain_routes_applied_at": "",
         "domain_routes_applied_signature": "",
     }
@@ -1158,11 +1221,23 @@ def amnezia_selected_domain_lists(all_lists, assignment):
         for item in ((assignment or {}).get("excluded_domain_lists") or [])
         if isinstance(item, str)
     }
-    return [
-        item
-        for item in all_lists
-        if item.get("id") not in excluded and item.get("domains")
-    ]
+    overrides = normalize_domain_list_overrides(
+        (assignment or {}).get("domain_list_overrides")
+    )
+    selected = []
+    for item in all_lists:
+        list_id = item.get("id")
+        if list_id in excluded:
+            continue
+        domains = merge_domain_list_domains(
+            item.get("domains") or [], overrides.get(list_id)
+        )
+        if not domains:
+            continue
+        merged = dict(item)
+        merged["domains"] = domains
+        selected.append(merged)
+    return selected
 
 
 def domain_routes_signature(interface_id, selected_lists):
@@ -1197,6 +1272,9 @@ def public_amnezia_server(server, domain_lists=None):
             for item in (info.get("excluded_domain_lists") or [])
             if isinstance(item, str)
         ]
+        overrides = normalize_domain_list_overrides(
+            info.get("domain_list_overrides")
+        )
         interface_id = info.get("interface_id", "")
         selected = amnezia_selected_domain_lists(domain_lists, info)
         signature = domain_routes_signature(interface_id, selected)
@@ -1210,6 +1288,7 @@ def public_amnezia_server(server, domain_lists=None):
                 "interface_id": interface_id,
                 "applied_at": info.get("applied_at", ""),
                 "excluded_domain_lists": excluded,
+                "domain_list_overrides": overrides,
                 "domain_routes_applied_at": info.get("domain_routes_applied_at", ""),
                 "domain_routes_dirty": applied_signature != signature,
             }
@@ -2739,6 +2818,17 @@ class Handler(BaseHTTPRequestHandler):
             if len(rest) == 4 and rest[3] == "domain-lists" and method == "POST":
                 self._set_amnezia_router_domain_lists(server_id, rest[2])
                 return
+            if len(rest) == 5 and rest[3] == "domain-lists":
+                if method == "POST":
+                    self._set_amnezia_router_domain_list_domains(
+                        server_id, rest[2], rest[4]
+                    )
+                    return
+                if method == "DELETE":
+                    self._delete_amnezia_router_domain_list_override(
+                        server_id, rest[2], rest[4]
+                    )
+                    return
             if len(rest) == 4 and rest[3] == "domain-routes" and method == "POST":
                 self._apply_amnezia_domain_routes(server_id, rest[2])
                 return
@@ -3296,6 +3386,12 @@ class Handler(BaseHTTPRequestHandler):
                             value for value in excluded if value != list_id
                         ]
                         changed_amnezia = True
+                    overrides = assignment.get("domain_list_overrides")
+                    if isinstance(overrides, dict) and list_id in overrides:
+                        overrides = dict(overrides)
+                        overrides.pop(list_id, None)
+                        assignment["domain_list_overrides"] = overrides
+                        changed_amnezia = True
             if changed_amnezia:
                 save_amnezia(amnezia)
         log.info("Удалён список доменов %s (%s)", item["name"], list_id)
@@ -3310,6 +3406,26 @@ class Handler(BaseHTTPRequestHandler):
                 "source": DOMAIN_LISTS_PAGE_URL,
             }
             save_domain_lists(store)
+            valid_ids = {item["id"] for item in lists}
+            amnezia = load_amnezia()
+            changed_amnezia = False
+            for server in amnezia.get("servers", []):
+                for assignment in (server.get("routers") or {}).values():
+                    if not isinstance(assignment, dict):
+                        continue
+                    overrides = normalize_domain_list_overrides(
+                        assignment.get("domain_list_overrides")
+                    )
+                    filtered = {
+                        key: value
+                        for key, value in overrides.items()
+                        if key in valid_ids
+                    }
+                    if filtered != assignment.get("domain_list_overrides"):
+                        assignment["domain_list_overrides"] = filtered
+                        changed_amnezia = True
+            if changed_amnezia:
+                save_amnezia(amnezia)
         log.info("Списки доменов восстановлены по умолчанию (%d шт.)", len(lists))
         self._json(
             200,
@@ -3681,6 +3797,90 @@ class Handler(BaseHTTPRequestHandler):
             ]
             server["updated"] = now_iso()
             save_amnezia(store)
+            public = public_amnezia_server(server, domain_lists)
+        self._json(200, {"ok": True, "server": public})
+
+    def _set_amnezia_router_domain_list_domains(
+        self, server_id, router_id, list_id
+    ):
+        if not ID_RE.match(router_id or ""):
+            raise ApiError(400, "Некорректный ID роутера")
+        if not DOMAIN_LIST_ID_RE.match(list_id or ""):
+            raise ApiError(400, "Некорректный ID списка доменов")
+        data = self._read_json()
+        with STATE_LOCK:
+            domain_lists = load_domain_lists()["lists"]
+            item = find_domain_list(domain_lists, list_id)
+            if item is None:
+                raise ApiError(404, "Список доменов не найден")
+            base_domains = list(item.get("domains") or [])
+            if "domains" in data:
+                effective = normalize_domain_entries(data.get("domains"))
+            elif "added" in data or "removed" in data:
+                added_input = normalize_domain_entries(data.get("added") or [])
+                removed_input = normalize_domain_entries(data.get("removed") or [])
+                effective = merge_domain_list_domains(
+                    base_domains,
+                    {"added": added_input, "removed": removed_input},
+                )
+            else:
+                raise ApiError(
+                    400, "Укажите итоговый список доменов в поле domains"
+                )
+            effective_set = set(effective)
+            base_set = set(base_domains)
+            added = [entry for entry in effective if entry not in base_set]
+            removed = [entry for entry in base_domains if entry not in effective_set]
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "Сервер AmneziaWG не найден")
+            assignment = (server.get("routers") or {}).get(router_id)
+            if assignment is None:
+                raise ApiError(404, "Роутер не назначен этому серверу")
+            if not isinstance(assignment, dict):
+                assignment = new_amnezia_assignment()
+                server["routers"][router_id] = assignment
+            overrides = normalize_domain_list_overrides(
+                assignment.get("domain_list_overrides")
+            )
+            if added or removed:
+                overrides[list_id] = {"added": added, "removed": removed}
+            else:
+                overrides.pop(list_id, None)
+            assignment["domain_list_overrides"] = overrides
+            server["updated"] = now_iso()
+            save_amnezia(store)
+            public = public_amnezia_server(server, domain_lists)
+        self._json(200, {"ok": True, "server": public})
+
+    def _delete_amnezia_router_domain_list_override(
+        self, server_id, router_id, list_id
+    ):
+        if not ID_RE.match(router_id or ""):
+            raise ApiError(400, "Некорректный ID роутера")
+        if not DOMAIN_LIST_ID_RE.match(list_id or ""):
+            raise ApiError(400, "Некорректный ID списка доменов")
+        with STATE_LOCK:
+            domain_lists = load_domain_lists()["lists"]
+            store = load_amnezia()
+            server = find_amnezia_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "Сервер AmneziaWG не найден")
+            assignment = (server.get("routers") or {}).get(router_id)
+            if assignment is None:
+                raise ApiError(404, "Роутер не назначен этому серверу")
+            if not isinstance(assignment, dict):
+                assignment = new_amnezia_assignment()
+                server["routers"][router_id] = assignment
+            overrides = normalize_domain_list_overrides(
+                assignment.get("domain_list_overrides")
+            )
+            if list_id in overrides:
+                overrides.pop(list_id, None)
+                assignment["domain_list_overrides"] = overrides
+                server["updated"] = now_iso()
+                save_amnezia(store)
             public = public_amnezia_server(server, domain_lists)
         self._json(200, {"ok": True, "server": public})
 

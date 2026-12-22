@@ -3,7 +3,7 @@
 # Бинарник gokeenapi берётся из официального образа (pinned version), чтобы
 # не собирать Go-проект у себя и не зависеть от релизов на GitHub при сборке.
 # Приложение — чистый Python stdlib (без pip-зависимостей), образ собирается
-# локально на LXC (pull_policy: never в docker-compose.yml).
+# локально на control_node (pull_policy: never в docker-compose.yml).
 
 ARG GOKEENAPI_IMAGE=noksa/gokeenapi:1.7.2
 FROM ${GOKEENAPI_IMAGE} AS gokeenapi

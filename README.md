@@ -17,7 +17,7 @@ pip-зависимостей (только stdlib), упакованный в Do
     техническое имя интерфейса); техническое имя интерфейса на роутере
     подбирается автоматически и в веб-интерфейсе не показывается;
   - генератор нового сервера (название, Address, ListenPort, Endpoint,
-    DNS, AllowedIPs) с генерацией ключей Curve25519/X25519 локально на LXC;
+    DNS, AllowedIPs) с генерацией ключей Curve25519/X25519 локально на control_node;
   - управление пирами: добавление (авто-выделение IP из сети сервера,
     PresharedKey, PersistentKeepalive), удаление, таблица пиров;
   - скачивание `.conf` пира и сервера, QR-код клиентского подключения;
@@ -180,12 +180,14 @@ docker run --rm -p 127.0.0.1:30143:8080 \
 
 В домашней инфраструктуре образ и контейнер разворачивает Ansible-роль
 `keenetic/config` из репозитория `mishgun64/pve`: роль клонирует этот репозиторий
-на LXC, собирает образ локально и монтирует `/data` как volume.
+на control_node (192.168.2.200), собирает образ локально и монтирует `/data`
+как volume. Порт 30143 закрыт nftables (только Traefik), снаружи —
+`https://swarm.mishgun.com` (TLS + CrowdSec + IP-allowlist + Basic Auth).
 
 CI — Woodpecker (`.woodpecker/keenetic_config.yml`): push в `main` с изменениями
 приложения автоматически запускает деплой через роль `keenetic/config`. Ручной
-запуск: `PIPELINE=keenetic/config`, `ROLE=keenetic/config`, `TARGET=keenetic_lxc`
-(в репозитории `mishgun64/keenetic-swarm`).
+запуск: `PIPELINE=keenetic/config`, `ROLE=keenetic/config`, `TARGET=control_node`
+(в репозитории `mishgun64/keenetic-swarm`; приложение перенесено с LXC 149 на control).
 
 ## Требования к роутеру
 

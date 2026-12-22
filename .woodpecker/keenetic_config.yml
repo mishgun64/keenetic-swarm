@@ -37,7 +37,7 @@ steps:
           fi
         else
           ROLE="keenetic/config"
-          TARGET="keenetic_lxc"
+          TARGET="control_node"
         fi
 
         echo "ROLE=$ROLE"

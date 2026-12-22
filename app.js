@@ -20,6 +20,7 @@ const state = {
   domainListsSource: '',
   dohOptions: [],
   selectedWgRouter: null,
+  selectedAmneziaRouter: null,
   selectedWgServerId: null,
   editingGroupId: null,
   wgGeneratorOpen: false,
@@ -773,9 +774,36 @@ function renderAmneziaClients() {
   if (!list) return;
   list.innerHTML = '';
   $('#amnezia-no-routers').classList.toggle('hidden', state.routers.length > 0);
-  if (state.routers.length === 0) return;
+  const picker = $('#amnezia-router-picker');
+  const routerSelect = $('#amnezia-router-select');
+  if (state.routers.length === 0) {
+    if (picker) picker.classList.add('hidden');
+    if (routerSelect) routerSelect.innerHTML = '';
+    return;
+  }
+
+  if (!state.selectedAmneziaRouter || !state.routers.some((r) => r.id === state.selectedAmneziaRouter)) {
+    state.selectedAmneziaRouter = state.routers[0].id;
+  }
+  if (picker) picker.classList.remove('hidden');
+  if (routerSelect) {
+    routerSelect.innerHTML = '';
+    for (const router of state.routers) {
+      const opt = document.createElement('option');
+      opt.value = router.id;
+      opt.textContent = `${router.name} — ${router.ip}`;
+      opt.selected = router.id === state.selectedAmneziaRouter;
+      routerSelect.appendChild(opt);
+    }
+    routerSelect.value = state.selectedAmneziaRouter;
+    routerSelect.onchange = () => {
+      state.selectedAmneziaRouter = routerSelect.value;
+      renderAmneziaClients();
+    };
+  }
 
   for (const router of state.routers) {
+    if (router.id !== state.selectedAmneziaRouter) continue;
     const profile = amneziaClientProfile(router.id) || {
       router_id: router.id,
       router_name: router.name,
@@ -1958,6 +1986,9 @@ async function refresh() {
 
   if (state.selectedWgRouter && !state.routers.some((r) => r.id === state.selectedWgRouter)) {
     state.selectedWgRouter = null;
+  }
+  if (state.selectedAmneziaRouter && !state.routers.some((r) => r.id === state.selectedAmneziaRouter)) {
+    state.selectedAmneziaRouter = null;
   }
   if (state.editingGroupId && !state.groups.some((g) => g.id === state.editingGroupId)) {
     state.editingGroupId = null;

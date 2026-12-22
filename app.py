@@ -12,6 +12,10 @@
     добавление серверов, назначение роутеров, отдельный .conf для каждого
     роутера, имя подключения и имя пира из названия сервера, переключатель
     включения/выключения подключения на назначенных роутерах;
+  * удалённые серверы AmneziaWG 3.1 (вкладка «Сервер AmneziaWG 3.1»):
+    добавление по SSH, установка на VPN-сервер бэкенда awg_agent.py,
+    получение состояния и управление через manage_amneziawg.sh, а также
+    редактирование AllowedIPs пиров в /etc/amnezia/amneziawg/awg0.conf;
   * группы роутеров с общими настройками: отключение IPv6 на всех
     интерфейсах, игнорирование DNS-серверов провайдера, замена всех DoH-
     серверов на выбранные (Google / Cloudflare / Quad9);
@@ -50,6 +54,12 @@ KEENETIC_UI_PASSWORD.
   POST   /api/amnezia/servers/<sid>/routers/<rid>/domain-lists/<lid>  изменить домены списка для роутера
   DELETE /api/amnezia/servers/<sid>/routers/<rid>/domain-lists/<lid>  сбросить изменения доменов роутера
   POST   /api/amnezia/servers/<sid>/routers/<rid>/domain-routes  применить DNS-маршруты
+  GET    /api/awg-servers                    удалённые серверы AmneziaWG 3.1
+  POST   /api/awg-servers                    добавить VPN-сервер и установить бэкенд
+  GET    /api/awg-servers/<id>/status        состояние VPN-сервера, клиенты, пиры
+  POST   /api/awg-servers/<id>/clients       добавить клиента (manage add)
+  DELETE /api/awg-servers/<id>/clients/<name>  удалить клиента (manage remove)
+  POST   /api/awg-servers/<id>/peers/allowed-ips  изменить AllowedIPs пира в awg0.conf
   GET    /api/domain-lists                   общие списки доменов
   POST   /api/domain-lists                   добавить/изменить/удалить/восстановить списки
   POST   /api/groups                         создать группу
@@ -69,6 +79,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -83,13 +94,19 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_SERVERS_DIR = DATA_DIR / "wg-servers"
 AMNEZIA_DIR = DATA_DIR / "amnezia"
 AMNEZIA_CONFIGS_DIR = AMNEZIA_DIR / "configs"
 AMNEZIA_SERVERS_FILE = AMNEZIA_DIR / "servers.json"
+AWG_REMOTE_DIR = DATA_DIR / "awg-remote"
+AWG_REMOTE_SERVERS_FILE = AWG_REMOTE_DIR / "servers.json"
+AWG_REMOTE_KEYS_DIR = AWG_REMOTE_DIR / "keys"
+AWG_REMOTE_KNOWN_HOSTS = AWG_REMOTE_DIR / "known_hosts"
+AWG_AGENT_SOURCE = APP_DIR / "awg_agent.py"
+AWG_AGENT_REMOTE_PATH = "/usr/local/sbin/keenetic-awg-backend"
 GROUPS_FILE = DATA_DIR / "groups.json"
 ROUTERS_FILE = DATA_DIR / "routers.json"
 DOMAIN_LISTS_FILE = DATA_DIR / "domain-lists.json"
@@ -177,6 +194,8 @@ def ensure_dirs():
         (WG_SERVERS_DIR, 0o700),
         (AMNEZIA_DIR, 0o700),
         (AMNEZIA_CONFIGS_DIR, 0o700),
+        (AWG_REMOTE_DIR, 0o700),
+        (AWG_REMOTE_KEYS_DIR, 0o700),
     ):
         path.mkdir(parents=True, exist_ok=True)
         try:
@@ -187,6 +206,8 @@ def ensure_dirs():
         save_routers([])
     if not AMNEZIA_SERVERS_FILE.exists():
         save_amnezia({"servers": []})
+    if not AWG_REMOTE_SERVERS_FILE.exists():
+        save_awg_remote_servers({"servers": []})
     if not GROUPS_FILE.exists():
         save_groups({"groups": []})
     if not DOMAIN_LISTS_FILE.exists():
@@ -1306,6 +1327,300 @@ def public_amnezia_server(server, domain_lists=None):
 def validate_amnezia_conf(text):
     validate_wg_conf(text)
     return extract_peer_public_keys(text)
+
+
+#------------------------------------Серверы AmneziaWG 3.1 (удалённые VPN-серверы)------------------------------------
+
+SSH_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+SSH_USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+
+
+class RemoteError(Exception):
+    """Ошибка SSH/удалённого бэкенда AmneziaWG."""
+
+
+def load_awg_remote_servers():
+    data = load_json_file(AWG_REMOTE_SERVERS_FILE, {"servers": []})
+    servers = data.get("servers") if isinstance(data, dict) else None
+    if not isinstance(servers, list):
+        return {"servers": []}
+    cleaned = []
+    for item in servers:
+        if not isinstance(item, dict):
+            continue
+        if not item.get("id") or not item.get("name") or not item.get("host"):
+            continue
+        if not item.get("username"):
+            item["username"] = "root"
+        try:
+            item["port"] = int(item.get("port") or 22)
+        except (TypeError, ValueError):
+            item["port"] = 22
+        if item.get("auth_type") not in ("key", "password"):
+            item["auth_type"] = "key" if item.get("has_key") else "password"
+        cleaned.append(item)
+    return {"servers": cleaned}
+
+
+def save_awg_remote_servers(data):
+    atomic_write_json(AWG_REMOTE_SERVERS_FILE, data, mode=0o600)
+
+
+def find_awg_remote_server(store, server_id):
+    for server in store.get("servers", []):
+        if server.get("id") == server_id:
+            return server
+    return None
+
+
+def awg_remote_key_path(server_id):
+    return AWG_REMOTE_KEYS_DIR / f"{server_id}.key"
+
+
+def public_awg_remote_server(server):
+    return {
+        "id": server["id"],
+        "name": server["name"],
+        "host": server["host"],
+        "port": int(server.get("port") or 22),
+        "username": server.get("username") or "root",
+        "auth_type": server.get("auth_type") or "password",
+        "has_key": awg_remote_key_path(server["id"]).is_file(),
+        "backend_version": server.get("backend_version", ""),
+        "backend_installed_at": server.get("backend_installed_at", ""),
+        "last_status_at": server.get("last_status_at", ""),
+        "created": server.get("created", ""),
+        "updated": server.get("updated", ""),
+    }
+
+
+def normalize_ssh_host(value):
+    raw = str(value or "").strip()
+    if not raw:
+        raise ApiError(400, "Укажите адрес или домен VPN-сервера")
+    if len(raw) > 253 or any(ch in raw for ch in " \t\r\n/@"):
+        raise ApiError(400, "Некорректный адрес VPN-сервера")
+    try:
+        parsed = ipaddress.ip_address(raw.strip("[]"))
+        return str(parsed)
+    except ValueError:
+        pass
+    if not SSH_HOST_RE.match(raw):
+        raise ApiError(400, "Некорректный адрес или домен VPN-сервера")
+    return raw
+
+
+def normalize_ssh_port(value):
+    try:
+        port = int(str(value or "22").strip())
+    except ValueError:
+        raise ApiError(400, "Некорректный SSH-порт")
+    if not 1 <= port <= 65535:
+        raise ApiError(400, "SSH-порт должен быть в диапазоне 1–65535")
+    return port
+
+
+def normalize_ssh_user(value):
+    raw = str(value or "root").strip()
+    if not SSH_USER_RE.match(raw):
+        raise ApiError(400, "Некорректное имя пользователя SSH")
+    return raw
+
+
+def normalize_private_key(value):
+    raw = str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        return ""
+    if len(raw.encode("utf-8")) > 32 * 1024:
+        raise ApiError(413, "Слишком длинный приватный ключ SSH")
+    if "PRIVATE KEY" not in raw or "-----BEGIN" not in raw:
+        raise ApiError(400, "Некорректный приватный ключ SSH (ожидается PEM/OpenSSH)")
+    return raw + "\n"
+
+
+def _ssh_target(server):
+    host = server["host"]
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{server.get('username') or 'root'}@{host}"
+
+
+def _ssh_env(server):
+    env = dict(os.environ)
+    env.setdefault("HOME", "/tmp")
+    askpass_path = None
+    if server.get("auth_type") == "password":
+        fd, askpass_path = tempfile.mkstemp(
+            prefix="keenetic-ssh-askpass-", suffix=".sh", dir="/tmp"
+        )
+        try:
+            os.fchmod(fd, 0o700)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fd = None
+                fh.write('#!/bin/sh\nprintf \'%s\\n\' "$KEENETIC_SSH_PASSWORD"\n')
+        except Exception:
+            if fd is not None:
+                os.close(fd)
+            try:
+                os.unlink(askpass_path)
+            except OSError:
+                pass
+            raise
+        env["KEENETIC_SSH_PASSWORD"] = str(server.get("password") or "")
+        env["SSH_ASKPASS"] = askpass_path
+        env["SSH_ASKPASS_REQUIRE"] = "force"
+        env["DISPLAY"] = ":0"
+    return env, askpass_path
+
+
+def ssh_exec(server, remote_command, input_data=None, timeout=30):
+    if shutil.which("ssh") is None:
+        raise RemoteError("В контейнере не установлен SSH-клиент (openssh-client)")
+    env, askpass_path = _ssh_env(server)
+    args = [
+        "ssh",
+        "-F",
+        "/dev/null",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        f"UserKnownHostsFile={AWG_REMOTE_KNOWN_HOSTS}",
+        "-o",
+        "LogLevel=ERROR",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "NumberOfPasswordPrompts=1",
+        "-p",
+        str(int(server.get("port") or 22)),
+    ]
+    if server.get("auth_type") == "key":
+        key_path = awg_remote_key_path(server["id"])
+        if not key_path.is_file():
+            raise RemoteError("Не найден сохранённый приватный ключ SSH для этого сервера")
+        args += [
+            "-i",
+            str(key_path),
+            "-o",
+            "PreferredAuthentications=publickey",
+            "-o",
+            "PasswordAuthentication=no",
+            "-o",
+            "BatchMode=yes",
+        ]
+    else:
+        args += [
+            "-o",
+            "PubkeyAuthentication=no",
+            "-o",
+            "PreferredAuthentications=password,keyboard-interactive",
+            "-o",
+            "BatchMode=no",
+        ]
+    args += [_ssh_target(server), remote_command]
+    data = input_data.encode("utf-8") if isinstance(input_data, str) else input_data
+    kwargs = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "timeout": timeout,
+        "env": env,
+    }
+    if data is not None:
+        kwargs["input"] = data
+    else:
+        kwargs["stdin"] = subprocess.DEVNULL
+    try:
+        proc = subprocess.run(args, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise RemoteError(
+            f"SSH-команда на {server.get('host')} не завершилась за {timeout} с"
+        )
+    except OSError as exc:
+        raise RemoteError(f"Не удалось запустить ssh: {exc}")
+    finally:
+        if askpass_path:
+            try:
+                os.unlink(askpass_path)
+            except OSError:
+                pass
+    return {
+        "rc": proc.returncode,
+        "stdout": proc.stdout.decode("utf-8", errors="replace"),
+        "stderr": proc.stderr.decode("utf-8", errors="replace"),
+    }
+
+
+def parse_agent_response(text):
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        value = None
+    if isinstance(value, dict):
+        return value
+    for line in reversed(raw.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def awg_agent_request(server, payload, timeout=90, allow_fail=False):
+    proc = ssh_exec(
+        server,
+        f"python3 {AWG_AGENT_REMOTE_PATH}",
+        input_data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        timeout=timeout,
+    )
+    parsed = parse_agent_response(proc.get("stdout", ""))
+    if parsed is None:
+        err = (proc.get("stderr") or proc.get("stdout") or "").strip()
+        if proc.get("rc") == 255:
+            raise RemoteError(
+                f"SSH к {server.get('host')}:{server.get('port')}: {err or 'ошибка подключения'}"
+            )
+        raise RemoteError(
+            f"Удалённый бэкенд вернул некорректный ответ (rc={proc.get('rc')}): "
+            f"{err[-1000:] or 'пустой stdout'}"
+        )
+    if not parsed.get("ok") and not allow_fail:
+        raise RemoteError(str(parsed.get("error") or "Ошибка удалённого бэкенда"))
+    return parsed
+
+
+def install_awg_agent(server):
+    try:
+        source = AWG_AGENT_SOURCE.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RemoteError(f"Не удалось прочитать исходник бэкенда {AWG_AGENT_SOURCE}: {exc}")
+    remote_cmd = (
+        "umask 077 && mkdir -p /usr/local/sbin && "
+        f"cat > {AWG_AGENT_REMOTE_PATH}.new && "
+        f"chmod 700 {AWG_AGENT_REMOTE_PATH}.new && "
+        f"mv -f {AWG_AGENT_REMOTE_PATH}.new {AWG_AGENT_REMOTE_PATH}"
+    )
+    proc = ssh_exec(server, remote_cmd, input_data=source, timeout=45)
+    if proc.get("rc") != 0:
+        detail = (proc.get("stderr") or proc.get("stdout") or "").strip()
+        raise RemoteError(
+            f"Не удалось установить бэкенд на {server.get('host')}: "
+            f"{detail[-1000:] or 'SSH вернул ошибку'}"
+        )
+    return awg_agent_request(server, {"command": "probe"}, timeout=45)
 
 
 #------------------------------------Группы роутеров------------------------------------
@@ -2732,6 +3047,11 @@ class Handler(BaseHTTPRequestHandler):
             self._route_amnezia(method, parts[3:])
             return
 
+        # /api/awg-servers/... — удалённые серверы AmneziaWG 3.1
+        if len(parts) >= 2 and parts[0] == "api" and parts[1] == "awg-servers":
+            self._route_awg_servers(method, parts[2:])
+            return
+
         # /api/groups/...
         if len(parts) >= 2 and parts[0] == "api" and parts[1] == "groups":
             self._route_groups(method, parts[2:])
@@ -2834,6 +3154,81 @@ class Handler(BaseHTTPRequestHandler):
                 return
         raise ApiError(404, "Не найдено")
 
+    def _route_awg_servers(self, method, rest):
+        if not rest:
+            if method == "GET":
+                self._list_awg_remote_servers()
+                return
+            if method == "POST":
+                self._create_awg_remote_server()
+                return
+            raise ApiError(404, "Не найдено")
+        server_id = rest[0]
+        if not ID_RE.match(server_id or ""):
+            raise ApiError(400, "Некорректный ID VPN-сервера")
+        if len(rest) == 1:
+            if method == "GET":
+                self._get_awg_remote_server(server_id)
+                return
+            if method == "DELETE":
+                self._delete_awg_remote_server(server_id)
+                return
+        if len(rest) == 2:
+            action = rest[1]
+            if action == "install" and method == "POST":
+                self._install_awg_remote_backend(server_id)
+                return
+            if action == "status" and method == "GET":
+                self._awg_remote_status(server_id)
+                return
+            if action == "restart" and method == "POST":
+                self._awg_remote_restart(server_id)
+                return
+            if action == "port" and method == "POST":
+                self._awg_remote_port(server_id)
+                return
+            if action == "exit-ip" and method == "POST":
+                self._awg_remote_exit_ip(server_id)
+                return
+            if action == "block-ru" and method == "POST":
+                self._awg_remote_block_ru(server_id)
+                return
+            if action == "backup" and method == "POST":
+                self._awg_remote_backup(server_id)
+                return
+            if action == "clients" and method == "POST":
+                self._awg_remote_add_client(server_id)
+                return
+        if len(rest) == 3 and rest[1] == "peers" and rest[2] == "allowed-ips" and method == "POST":
+            self._awg_remote_peer_allowed_ips(server_id)
+            return
+        if rest[1] == "clients" and len(rest) >= 3:
+            client_name = rest[2]
+            if len(rest) == 3 and method == "DELETE":
+                self._awg_remote_remove_client(server_id, client_name)
+                return
+            if len(rest) == 4:
+                action = rest[3]
+                if action == "regen" and method == "POST":
+                    self._awg_remote_client_action(server_id, client_name, "client_regen")
+                    return
+                if action == "expiry" and method == "POST":
+                    self._awg_remote_client_expiry(server_id, client_name)
+                    return
+                if action == "rename" and method == "POST":
+                    self._awg_remote_client_rename(server_id, client_name)
+                    return
+                if action == "modify" and method == "POST":
+                    self._awg_remote_client_modify(server_id, client_name)
+                    return
+                if action == "config" and method == "GET":
+                    self._awg_remote_client_file(server_id, client_name, "conf")
+                    return
+                if action == "vpnuri" and method == "GET":
+                    self._awg_remote_client_file(server_id, client_name, "vpnuri")
+                    return
+        raise ApiError(404, "Не найдено")
+
     def _route_domain_lists(self, method, rest):
         if not rest:
             if method == "GET":
@@ -2912,6 +3307,10 @@ class Handler(BaseHTTPRequestHandler):
                 public_amnezia_server(s, domain_lists)
                 for s in load_amnezia()["servers"]
             ]
+            awg_servers = [
+                public_awg_remote_server(s)
+                for s in load_awg_remote_servers()["servers"]
+            ]
             groups = [public_group(g) for g in load_groups()["groups"]]
         self._json(
             200,
@@ -2921,6 +3320,7 @@ class Handler(BaseHTTPRequestHandler):
                 "configs": [],
                 "wg_servers": wg_servers,
                 "amnezia_servers": amnezia,
+                "awg_servers": awg_servers,
                 "groups": groups,
                 "domain_lists": [public_domain_list(item) for item in domain_lists],
                 "domain_lists_defaults_loaded_at": domain_lists_store.get(
@@ -3435,6 +3835,288 @@ class Handler(BaseHTTPRequestHandler):
                 "defaults_loaded_at": store["defaults_loaded_at"],
             },
         )
+
+    #------------------------------------Серверы AmneziaWG 3.1 (удалённые VPN-серверы)------------------------------------
+
+    def _require_awg_remote_server(self, server_id):
+        with STATE_LOCK:
+            server = find_awg_remote_server(load_awg_remote_servers(), server_id)
+            if server is None:
+                raise ApiError(404, "VPN-сервер AmneziaWG 3.1 не найден")
+            return dict(server)
+
+    def _awg_remote_call(self, server_id, payload, timeout=120):
+        server = self._require_awg_remote_server(server_id)
+        try:
+            return awg_agent_request(server, payload, timeout=timeout)
+        except RemoteError as exc:
+            raise ApiError(502, str(exc))
+
+    def _list_awg_remote_servers(self):
+        with STATE_LOCK:
+            servers = [
+                public_awg_remote_server(s)
+                for s in load_awg_remote_servers()["servers"]
+            ]
+        self._json(200, {"servers": servers})
+
+    def _get_awg_remote_server(self, server_id):
+        server = self._require_awg_remote_server(server_id)
+        self._json(200, {"server": public_awg_remote_server(server)})
+
+    def _create_awg_remote_server(self):
+        data = self._read_json()
+        name = normalize_label(data.get("name"), "название VPN-сервера", max_len=80)
+        host = normalize_ssh_host(data.get("host"))
+        port = normalize_ssh_port(data.get("port", 22))
+        username = normalize_ssh_user(data.get("username", "root"))
+        private_key = normalize_private_key(data.get("private_key"))
+        raw_password = data.get("password")
+        if private_key:
+            auth_type = "key"
+            password = ""
+        else:
+            auth_type = "password"
+            if not isinstance(raw_password, str) or raw_password == "":
+                raise ApiError(400, "Укажите пароль SSH или приватный ключ для подключения")
+            if len(raw_password) > 256:
+                raise ApiError(400, "Слишком длинный пароль SSH")
+            password = raw_password
+
+        with STATE_LOCK:
+            store = load_awg_remote_servers()
+            if any(s.get("name", "").lower() == name.lower() for s in store["servers"]):
+                raise ApiError(409, f"VPN-сервер с именем «{name}» уже существует")
+            if any(
+                s.get("host") == host
+                and int(s.get("port") or 22) == port
+                and (s.get("username") or "root") == username
+                for s in store["servers"]
+            ):
+                raise ApiError(409, f"VPN-сервер {username}@{host}:{port} уже добавлен")
+            server_id = uuid.uuid4().hex[:12]
+            timestamp = now_iso()
+            server = {
+                "id": server_id,
+                "name": name,
+                "host": host,
+                "port": port,
+                "username": username,
+                "auth_type": auth_type,
+                "password": password,
+                "created": timestamp,
+                "updated": timestamp,
+                "backend_version": "",
+                "backend_installed_at": "",
+                "last_status_at": "",
+            }
+
+        key_path = awg_remote_key_path(server_id)
+        try:
+            if private_key:
+                atomic_write_text(key_path, private_key, mode=0o600)
+            probe = install_awg_agent(server)
+        except RemoteError as exc:
+            if key_path.exists():
+                key_path.unlink()
+            raise ApiError(502, str(exc))
+        server["backend_version"] = probe.get("agent_version", "")
+        server["backend_installed_at"] = now_iso()
+        server["updated"] = now_iso()
+        with STATE_LOCK:
+            store = load_awg_remote_servers()
+            store["servers"].append(server)
+            save_awg_remote_servers(store)
+        log.info(
+            "Добавлен VPN-сервер AmneziaWG 3.1 «%s» (%s@%s:%s)",
+            name,
+            username,
+            host,
+            port,
+        )
+        self._json(
+            201,
+            {"server": public_awg_remote_server(server), "probe": probe},
+        )
+
+    def _delete_awg_remote_server(self, server_id):
+        with STATE_LOCK:
+            store = load_awg_remote_servers()
+            server = find_awg_remote_server(store, server_id)
+            if server is None:
+                raise ApiError(404, "VPN-сервер AmneziaWG 3.1 не найден")
+            name = server.get("name") or server_id
+            store["servers"] = [
+                item for item in store["servers"] if item.get("id") != server_id
+            ]
+            save_awg_remote_servers(store)
+        key_path = awg_remote_key_path(server_id)
+        if key_path.exists():
+            key_path.unlink()
+        log.info("Удалён VPN-сервер AmneziaWG 3.1 «%s» (%s)", name, server_id)
+        self._json(200, {"ok": True})
+
+    def _install_awg_remote_backend(self, server_id):
+        server = self._require_awg_remote_server(server_id)
+        try:
+            probe = install_awg_agent(server)
+        except RemoteError as exc:
+            raise ApiError(502, str(exc))
+        with STATE_LOCK:
+            store = load_awg_remote_servers()
+            target = find_awg_remote_server(store, server_id)
+            if target is None:
+                raise ApiError(404, "VPN-сервер AmneziaWG 3.1 не найден")
+            target["backend_version"] = probe.get("agent_version", "")
+            target["backend_installed_at"] = now_iso()
+            target["updated"] = now_iso()
+            save_awg_remote_servers(store)
+            public = public_awg_remote_server(target)
+        log.info(
+            "Установлен/обновлён бэкенд на VPN-сервере «%s» (%s)",
+            public["name"],
+            public["host"],
+        )
+        self._json(200, {"ok": True, "server": public, "probe": probe})
+
+    def _awg_remote_status(self, server_id):
+        server = self._require_awg_remote_server(server_id)
+        try:
+            result = awg_agent_request(server, {"command": "status"}, timeout=180)
+        except RemoteError as exc:
+            raise ApiError(502, str(exc))
+        with STATE_LOCK:
+            store = load_awg_remote_servers()
+            target = find_awg_remote_server(store, server_id)
+            if target is not None:
+                target["last_status_at"] = now_iso()
+                target["backend_version"] = (
+                    result.get("agent_version") or target.get("backend_version") or ""
+                )
+                save_awg_remote_servers(store)
+                public = public_awg_remote_server(target)
+            else:
+                public = public_awg_remote_server(server)
+        self._json(200, {"ok": True, "server": public, "state": result})
+
+    def _awg_remote_add_client(self, server_id):
+        data = self._read_json()
+        payload = {
+            "command": "client_add",
+            "name": str(data.get("name") or ""),
+            "expires": str(data.get("expires") or ""),
+            "allowed_ips": str(data.get("allowed_ips") or ""),
+        }
+        if isinstance(data.get("psk"), bool):
+            payload["psk"] = data["psk"]
+        result = self._awg_remote_call(server_id, payload, timeout=180)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_remove_client(self, server_id, client_name):
+        payload = {"command": "client_remove", "name": client_name}
+        result = self._awg_remote_call(server_id, payload, timeout=180)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_client_action(self, server_id, client_name, command):
+        payload = {"command": command, "name": client_name}
+        result = self._awg_remote_call(server_id, payload, timeout=120)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_client_expiry(self, server_id, client_name):
+        data = self._read_json()
+        payload = {
+            "command": "client_expiry",
+            "name": client_name,
+            "action": str(data.get("action") or "show"),
+            "duration": str(data.get("duration") or ""),
+        }
+        result = self._awg_remote_call(server_id, payload, timeout=60)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_client_rename(self, server_id, client_name):
+        data = self._read_json()
+        payload = {
+            "command": "client_rename",
+            "old_name": client_name,
+            "new_name": str(data.get("new_name") or ""),
+        }
+        result = self._awg_remote_call(server_id, payload, timeout=120)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_client_modify(self, server_id, client_name):
+        data = self._read_json()
+        payload = {
+            "command": "client_modify",
+            "name": client_name,
+            "param": str(data.get("param") or ""),
+            "value": str(data.get("value") or ""),
+        }
+        result = self._awg_remote_call(server_id, payload, timeout=120)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_client_file(self, server_id, client_name, kind):
+        payload = {"command": "client_config", "name": client_name, "kind": kind}
+        result = self._awg_remote_call(server_id, payload, timeout=60)
+        content = result.get("content")
+        if not isinstance(content, str):
+            raise ApiError(502, "Удалённый бэкенд не вернул содержимое файла клиента")
+        suffix = "vpnuri" if kind == "vpnuri" else "conf"
+        filename = safe_filename(
+            result.get("filename") or f"{client_name}.{suffix}", f"{client_name}.{suffix}"
+        )
+        self._send(
+            200,
+            content,
+            "text/plain; charset=utf-8",
+            {
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+
+    def _awg_remote_peer_allowed_ips(self, server_id):
+        data = self._read_json()
+        payload = {
+            "command": "peer_allowed_ips",
+            "peer_name": str(data.get("peer_name") or ""),
+            "peer_public_key": str(data.get("peer_public_key") or ""),
+            "allowed_ips": str(data.get("allowed_ips") or ""),
+        }
+        result = self._awg_remote_call(server_id, payload, timeout=90)
+        self._json(
+            200,
+            {
+                "ok": True,
+                "result": result,
+                "message": result.get("message") or "AllowedIPs обновлён",
+            },
+        )
+
+    def _awg_remote_restart(self, server_id):
+        result = self._awg_remote_call(server_id, {"command": "restart"}, timeout=120)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_port(self, server_id):
+        data = self._read_json()
+        payload = {"command": "port", "port": data.get("port")}
+        result = self._awg_remote_call(server_id, payload, timeout=240)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_exit_ip(self, server_id):
+        data = self._read_json()
+        payload = {"command": "exit_ip", "value": str(data.get("value") or "")}
+        result = self._awg_remote_call(server_id, payload, timeout=180)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_block_ru(self, server_id):
+        data = self._read_json()
+        payload = {"command": "block_ru", "action": str(data.get("action") or "status")}
+        result = self._awg_remote_call(server_id, payload, timeout=360)
+        self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_backup(self, server_id):
+        result = self._awg_remote_call(server_id, {"command": "backup"}, timeout=240)
+        self._json(200, {"ok": True, "result": result})
 
     #------------------------------------AmneziaWG 3.1------------------------------------
 

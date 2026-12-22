@@ -16,6 +16,7 @@
     <button type="button" class="tab-button active" data-tab="routers" role="tab" aria-selected="true">Роутеры</button>
     <button type="button" class="tab-button" data-tab="wg" role="tab" aria-selected="false">WireGuard-серверы</button>
     <button type="button" class="tab-button" data-tab="amnezia" role="tab" aria-selected="false">AmneziaWG 3.1</button>
+    <button type="button" class="tab-button" data-tab="awg-servers" role="tab" aria-selected="false">Сервер AmneziaWG 3.1</button>
     <button type="button" class="tab-button" data-tab="domain-lists" role="tab" aria-selected="false">Списки доменов</button>
     <button type="button" class="tab-button" data-tab="groups" role="tab" aria-selected="false">Группы роутеров</button>
   </nav>
@@ -188,6 +189,38 @@
       </section>
 
       <div id="amnezia-list" class="stack"></div>
+    </section>
+
+    <!-- ============================= Сервер AmneziaWG 3.1 (удалённые VPN-серверы) ============================= -->
+    <section id="tab-awg-servers" class="tab-panel hidden">
+      <section class="card">
+        <h2>Серверы AmneziaWG 3.1</h2>
+        <p class="hint">Удалённые VPN-серверы, на которых AmneziaWG 3.1 установлен скриптом <a href="https://github.com/bivlked/amneziawg-installer" target="_blank" rel="noopener noreferrer">bivlked/amneziawg-installer</a>. При добавлении сервера приложение подключается по SSH, устанавливает на него бэкенд <code>/usr/local/sbin/keenetic-awg-backend</code> и получает состояние через <code>/root/awg/manage_amneziawg.sh</code>. Дополнительно можно редактировать <code>AllowedIPs</code> пиров в <code>/etc/amnezia/amneziawg/awg0.conf</code> с применением к интерфейсу <code>awg0</code>.</p>
+        <form id="awg-server-create-form" class="grid-form">
+          <label>Название сервера
+            <input id="awg-server-name" placeholder="reserve" required autocomplete="off">
+          </label>
+          <label>Адрес или домен
+            <input id="awg-server-host" placeholder="194.147.17.218" required autocomplete="off">
+          </label>
+          <label>SSH-порт
+            <input id="awg-server-port" type="number" min="1" max="65535" value="22" required autocomplete="off">
+          </label>
+          <label>Пользователь SSH
+            <input id="awg-server-user" value="root" required autocomplete="off">
+          </label>
+          <label>SSH-пароль (если без ключа)
+            <input id="awg-server-password" type="password" autocomplete="new-password">
+          </label>
+          <label>Приватный ключ SSH (OpenSSH/PEM, предпочтительно)
+            <textarea id="awg-server-key" class="key-textarea" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" spellcheck="false"></textarea>
+          </label>
+          <button type="submit">Добавить сервер</button>
+        </form>
+        <p class="hint">Если заполнен приватный ключ, используется аутентификация по ключу; иначе — по паролю. Учётные данные хранятся в <code>/data/awg-remote/</code> с правами 0600.</p>
+      </section>
+
+      <div id="awg-servers-list" class="stack"></div>
     </section>
 
     <!-- ============================= Списки доменов ============================= -->

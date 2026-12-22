@@ -52,6 +52,24 @@ pip-зависимостей (только stdlib), упакованный в Do
     включение не пересоздаёт подключение). Интерфейсы удаляются только при
     удалении сервера или роутера из сервера. Если при включении часть
     роутеров не применилась, успешно применённые откатываются.
+- **Сервер AmneziaWG 3.1 (удалённые VPN-серверы)**:
+  - отдельная вкладка **«Сервер AmneziaWG 3.1»** для физических/облачных
+    серверов, где AmneziaWG 3.1 установлен скриптом
+    `bivlked/amneziawg-installer`;
+  - добавление сервера по SSH (адрес, порт, пользователь, пароль или
+    приватный ключ); при добавлении приложение устанавливает на сервер
+    бэкенд `/usr/local/sbin/keenetic-awg-backend` и проверяет установку
+    AmneziaWG;
+  - получение текущего состояния: статус `awg-quick@awg0`, интерфейс,
+    версия модуля и протокола, порт, список клиентов, статистика трафика,
+    handshake, сроки действия;
+  - управление через `/root/awg/manage_amneziawg.sh`: добавление и удаление
+    клиентов (срок, индивидуальные AllowedIPs, PSK), regen, переименование,
+    изменение срока и параметров, перезапуск сервиса, смена порта,
+    `exit-ip`, `block-ru`, резервное копирование, скачивание `.conf` и QR;
+  - дополнительно: редактирование `AllowedIPs` пиров напрямую в
+    `/etc/amnezia/amneziawg/awg0.conf` с валидацией CIDR и применением к
+    работающему интерфейсу через `awg syncconf` (с откатом файла при ошибке).
 - **Списки доменов**:
   - общая вкладка со списками доменов; при первом запуске (и по кнопке
     **«Восстановить по умолчанию»**) списки скачиваются из
@@ -107,6 +125,10 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
   состояние переключателя;
 - `amnezia/configs/<server_id>/<router_id>.conf` — загруженные конфиги
   AmneziaWG (с приватными ключами);
+- `awg-remote/servers.json` — добавленные удалённые VPN-серверы AmneziaWG 3.1
+  (SSH-параметры и пароли/признак ключа);
+- `awg-remote/keys/<server_id>.key` — приватные SSH-ключи (0600);
+- `awg-remote/known_hosts` — известные SSH host-ключи;
 - `groups.json` — группы роутеров и их общие настройки;
 - `domain-lists.json` — общие списки доменов (загруженные по умолчанию и
   добавленные пользователем).
@@ -143,6 +165,26 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | POST | `/api/amnezia/servers/<sid>/toggle` | включить/выключить `{enabled: true|false}` |
 | POST | `/api/amnezia/servers/<sid>/routers/<rid>/domain-lists` | сохранить выбор списков для роутера `{list_ids: [...]}` (локально) |
 | POST | `/api/amnezia/servers/<sid>/routers/<rid>/domain-routes` | применить DNS-маршруты по спискам на роутере `{list_ids?: [...]}` |
+| GET | `/api/awg-servers` | список удалённых VPN-серверов AmneziaWG 3.1 |
+| POST | `/api/awg-servers` | добавить VPN-сервер `{name, host, port, username, password?, private_key?}` и установить бэкенд |
+| GET | `/api/awg-servers/<id>` | метаданные VPN-сервера |
+| DELETE | `/api/awg-servers/<id>` | удалить VPN-сервер из приложения (бэкенд на сервере остаётся) |
+| POST | `/api/awg-servers/<id>/install` | установить/обновить бэкенд и проверить AmneziaWG |
+| GET | `/api/awg-servers/<id>/status` | текущее состояние, клиенты, статистика, пиры и AllowedIPs |
+| POST | `/api/awg-servers/<id>/clients` | добавить клиента `{name, expires?, allowed_ips?, psk?}` |
+| DELETE | `/api/awg-servers/<id>/clients/<name>` | удалить клиента |
+| POST | `/api/awg-servers/<id>/clients/<name>/regen` | перегенерировать файлы/QR клиента |
+| POST | `/api/awg-servers/<id>/clients/<name>/expiry` | срок клиента `{action: show|set|extend|clear, duration?}` |
+| POST | `/api/awg-servers/<id>/clients/<name>/rename` | переименовать клиента `{new_name}` |
+| POST | `/api/awg-servers/<id>/clients/<name>/modify` | изменить параметр `{param, value}` |
+| GET | `/api/awg-servers/<id>/clients/<name>/config` | скачать `.conf` клиента |
+| GET | `/api/awg-servers/<id>/clients/<name>/vpnuri` | скачать `vpn://` URI клиента |
+| POST | `/api/awg-servers/<id>/peers/allowed-ips` | изменить `AllowedIPs` пира в `awg0.conf` `{peer_name?, peer_public_key?, allowed_ips}` |
+| POST | `/api/awg-servers/<id>/restart` | перезапустить `awg-quick@awg0` |
+| POST | `/api/awg-servers/<id>/port` | сменить UDP-порт `{port}` |
+| POST | `/api/awg-servers/<id>/exit-ip` | изменить адрес выхода `{value}` (`IPv4` или `off`) |
+| POST | `/api/awg-servers/<id>/block-ru` | управление `block-ru` `{action: status|on|off|update}` |
+| POST | `/api/awg-servers/<id>/backup` | создать резервную копию на VPN-сервере |
 | GET | `/api/domain-lists` | список общих списков доменов |
 | POST | `/api/domain-lists` | создать свой список `{name, description?, domains}` |
 | POST | `/api/domain-lists/<id>` | изменить список `{name?, description?, domains?}` |
@@ -194,5 +236,10 @@ CI — Woodpecker (`.woodpecker/keenetic_config.yml`): push в `main` с изм�
 - Установлен компонент **WireGuard VPN** в KeeneticOS.
 - Для AmneziaWG 3.1 — прошивка KeeneticOS с поддержкой AmneziaWG
   (AWG-параметры конфига обрабатываются роутером при импорте).
+- Для управления удалёнными серверами AmneziaWG 3.1 — SSH-доступ к ним
+  (по ключу или паролю), установленный `amneziawg-installer` (скрипт
+  `/root/awg/manage_amneziawg.sh` и конфиг
+  `/etc/amnezia/amneziawg/awg0.conf`); в контейнере установлен
+  `openssh-client` и загружается модуль `awg_agent.py` (удалённый бэкенд).
 - Для DoH — установленный компонент DNS-over-HTTPS (`dns-https`).
 - Доступен локальный API/веб-интерфейс по `http://<ip>` для администратора.

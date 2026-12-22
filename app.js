@@ -7,6 +7,8 @@ const state = {
   routers: [],
   wgServers: {},
   amneziaServers: [],
+  awgServers: [],
+  awgServerStates: {},
   groups: [],
   domainLists: [],
   domainListsDefaultsLoadedAt: '',
@@ -1122,6 +1124,583 @@ async function submitAmneziaTextConfig() {
   }
 }
 
+//------------------------------------Серверы AmneziaWG 3.1 (удалённые VPN-серверы)------------------------------------
+
+function formatBytes(value) {
+  const bytes = Number(value || 0);
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let size = bytes;
+  let idx = 0;
+  while (size >= 1024 && idx < units.length - 1) {
+    size /= 1024;
+    idx += 1;
+  }
+  return `${size.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+function formatEpoch(value) {
+  const num = Number(value || 0);
+  if (!Number.isFinite(num) || num <= 0) return '—';
+  return new Date(num * 1000).toLocaleString('ru-RU');
+}
+
+function createStatusItem(label, value) {
+  const item = document.createElement('div');
+  item.className = 'status-item';
+  const labelEl = document.createElement('span');
+  labelEl.className = 'label';
+  labelEl.textContent = label;
+  const valueEl = document.createElement('span');
+  valueEl.className = 'value';
+  valueEl.textContent = value || '—';
+  item.appendChild(labelEl);
+  item.appendChild(valueEl);
+  return item;
+}
+
+function awgActionResultOutput(data) {
+  const payload = data && data.result ? data.result : data;
+  if (!payload) return '';
+  const inner = payload.result !== undefined ? payload.result : payload;
+  const lines = [];
+  if (data && data.message) lines.push(data.message);
+  if (typeof inner === 'string') {
+    lines.push(inner);
+  } else if (inner && typeof inner === 'object') {
+    lines.push(JSON.stringify(inner, null, 2));
+  }
+  if (payload.stderr && String(payload.stderr).trim()) {
+    lines.push(String(payload.stderr).trim());
+  }
+  return lines.join('\n');
+}
+
+async function loadAwgServerStatus(serverId) {
+  const data = await api(`/api/awg-servers/${encodeURIComponent(serverId)}/status`);
+  const idx = state.awgServers.findIndex((item) => item.id === serverId);
+  if (idx >= 0 && data.server) state.awgServers[idx] = data.server;
+  state.awgServerStates[serverId] = data.state || {};
+  renderAwgServers();
+}
+
+async function runAwgServerAction(server, action, payload, label, reloadStatus = true) {
+  try {
+    setBusy(true);
+    const options = { method: 'POST' };
+    if (payload && typeof payload === 'object' && Object.keys(payload).length > 0) {
+      options.body = payload;
+    }
+    const data = await api(`/api/awg-servers/${encodeURIComponent(server.id)}/${action}`, options);
+    if (reloadStatus) {
+      await loadAwgServerStatus(server.id);
+    } else {
+      await refresh();
+    }
+    renderResult([{
+      router_name: `${server.name}: ${label}`,
+      ok: true,
+      output: awgActionResultOutput(data) || 'Выполнено.',
+    }]);
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function renderAwgServerStatusPanel(server, statusData) {
+  const wrap = document.createElement('div');
+  const check = statusData.check || {};
+  const iface = statusData.interface || {};
+  const checkIface = check.interface || {};
+  const checkPort = check.port || {};
+  const checkService = check.service || {};
+  const checkModule = check.module || {};
+  const blockRu = check.block_ru || {};
+
+  if ((statusData.warnings || []).length > 0) {
+    const ul = document.createElement('ul');
+    ul.className = 'warning-list';
+    for (const warning of statusData.warnings) {
+      const li = document.createElement('li');
+      li.textContent = warning;
+      ul.appendChild(li);
+    }
+    wrap.appendChild(ul);
+  }
+
+  const grid = document.createElement('div');
+  grid.className = 'status-grid';
+  const address = iface.address || (checkIface.addresses || []).join(', ');
+  const listenPort = iface.listen_port || checkPort.number;
+  grid.appendChild(createStatusItem(
+    'Сервис',
+    checkService.active === true ? 'awg-quick@awg0 активен' : (checkService.active === false ? 'не активен' : '—'),
+  ));
+  grid.appendChild(createStatusItem(
+    'Протокол / модуль',
+    `${check.protocol || '—'}${checkModule.version ? ` · модуль ${checkModule.version}` : ''}`,
+  ));
+  grid.appendChild(createStatusItem(
+    'Интерфейс',
+    `${address || '—'}${iface.mtu || checkIface.mtu ? ` · MTU ${iface.mtu || checkIface.mtu}` : ''}`,
+  ));
+  grid.appendChild(createStatusItem(
+    'Порт',
+    `${listenPort || '—'} / udp${checkPort.listening ? ' · слушает' : ''}`,
+  ));
+  grid.appendChild(createStatusItem(
+    'Клиентов',
+    String((statusData.clients || []).length || (check.clients || {}).total || 0),
+  ));
+  grid.appendChild(createStatusItem(
+    'Скрипт / бэкенд',
+    `manage ${statusData.manage_version || check.script_version || '—'} · backend ${statusData.agent_version || '—'}`,
+  ));
+  grid.appendChild(createStatusItem('Endpoint', check.endpoint || '—'));
+  grid.appendChild(createStatusItem('Exit IP', check.exit_ip || '—'));
+  grid.appendChild(createStatusItem('Block RU', blockRu.enabled ? 'включён' : 'выключен'));
+  grid.appendChild(createStatusItem('Хост', statusData.hostname || '—'));
+  wrap.appendChild(grid);
+
+  const actions = document.createElement('div');
+  actions.className = 'actions-row';
+  const restartBtn = document.createElement('button');
+  restartBtn.type = 'button';
+  restartBtn.className = 'secondary';
+  restartBtn.textContent = 'Перезапустить awg-quick@awg0';
+  restartBtn.addEventListener('click', async () => {
+    if (!confirm(`Перезапустить сервис AmneziaWG на «${server.name}»?`)) return;
+    await runAwgServerAction(server, 'restart', {}, 'Перезапуск сервиса');
+  });
+  actions.appendChild(restartBtn);
+
+  const backupBtn = document.createElement('button');
+  backupBtn.type = 'button';
+  backupBtn.className = 'secondary';
+  backupBtn.textContent = 'Создать бэкап';
+  backupBtn.addEventListener('click', async () => {
+    await runAwgServerAction(server, 'backup', {}, 'Резервное копирование');
+  });
+  actions.appendChild(backupBtn);
+  wrap.appendChild(actions);
+
+  // block-ru
+  const blockForm = document.createElement('div');
+  blockForm.className = 'inline-form';
+  const blockLabel = document.createElement('label');
+  blockLabel.textContent = 'Block RU (запрет российских адресов)';
+  const blockSelect = document.createElement('select');
+  for (const [value, text] of [['on', 'Включить'], ['off', 'Выключить'], ['update', 'Обновить список'], ['status', 'Показать состояние']]) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = text;
+    blockSelect.appendChild(opt);
+  }
+  blockSelect.value = blockRu.enabled ? 'off' : 'on';
+  blockLabel.appendChild(blockSelect);
+  const blockBtn = document.createElement('button');
+  blockBtn.type = 'button';
+  blockBtn.className = 'secondary';
+  blockBtn.textContent = 'Применить';
+  blockBtn.addEventListener('click', async () => {
+    await runAwgServerAction(server, 'block-ru', { action: blockSelect.value }, `block-ru ${blockSelect.value}`);
+  });
+  blockForm.appendChild(blockLabel);
+  blockForm.appendChild(blockBtn);
+  wrap.appendChild(blockForm);
+
+  // port
+  const portForm = document.createElement('div');
+  portForm.className = 'inline-form';
+  const portLabel = document.createElement('label');
+  portLabel.textContent = 'Сменить UDP-порт (перевыпустит клиентов)';
+  const portInput = document.createElement('input');
+  portInput.type = 'number';
+  portInput.min = '1';
+  portInput.max = '65535';
+  portInput.value = listenPort || '';
+  portLabel.appendChild(portInput);
+  const portBtn = document.createElement('button');
+  portBtn.type = 'button';
+  portBtn.className = 'secondary';
+  portBtn.textContent = 'Сменить порт';
+  portBtn.addEventListener('click', async () => {
+    const portValue = Number(portInput.value);
+    if (!Number.isInteger(portValue) || portValue < 1 || portValue > 65535) {
+      showError('Укажите корректный UDP-порт 1–65535');
+      return;
+    }
+    if (!confirm(`Сменить UDP-порт на ${portValue}? Клиенты будут перевыпущены.`)) return;
+    await runAwgServerAction(server, 'port', { port: portValue }, `Смена порта на ${portValue}`);
+  });
+  portForm.appendChild(portLabel);
+  portForm.appendChild(portBtn);
+  wrap.appendChild(portForm);
+
+  // exit-ip
+  const exitForm = document.createElement('div');
+  exitForm.className = 'inline-form';
+  const exitLabel = document.createElement('label');
+  exitLabel.textContent = 'Адрес выхода (IPv4 или off)';
+  const exitInput = document.createElement('input');
+  exitInput.placeholder = 'off';
+  exitInput.value = check.exit_ip || '';
+  exitLabel.appendChild(exitInput);
+  const exitBtn = document.createElement('button');
+  exitBtn.type = 'button';
+  exitBtn.className = 'secondary';
+  exitBtn.textContent = 'Применить exit-ip';
+  exitBtn.addEventListener('click', async () => {
+    const value = exitInput.value.trim();
+    if (!value) {
+      showError('Укажите IPv4-адрес выхода или off');
+      return;
+    }
+    await runAwgServerAction(server, 'exit-ip', { value }, `exit-ip ${value}`);
+  });
+  exitForm.appendChild(exitLabel);
+  exitForm.appendChild(exitBtn);
+  wrap.appendChild(exitForm);
+
+  // Клиенты
+  const clientsTitle = document.createElement('h3');
+  clientsTitle.textContent = 'Клиенты (manage_amneziawg.sh)';
+  wrap.appendChild(clientsTitle);
+
+  const addForm = document.createElement('form');
+  addForm.className = 'grid-form';
+  addForm.innerHTML = `
+    <label>Имя клиента
+      <input name="name" placeholder="router-home" required autocomplete="off">
+    </label>
+    <label>Срок (необязательно)
+      <input name="expires" placeholder="7d" autocomplete="off">
+    </label>
+    <label>AllowedIPs клиента (необязательно)
+      <input name="allowed_ips" placeholder="0.0.0.0/0, ::/0" autocomplete="off">
+    </label>
+    <label class="checkbox-label">
+      <input name="no_psk" type="checkbox">
+      Без PresharedKey
+    </label>
+    <button type="submit">Добавить клиента</button>`;
+  addForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = new FormData(addForm);
+    const payload = {
+      name: String(form.get('name') || '').trim(),
+      expires: String(form.get('expires') || '').trim(),
+      allowed_ips: String(form.get('allowed_ips') || '').trim(),
+    };
+    if (form.get('no_psk')) payload.psk = false;
+    await runAwgServerAction(server, 'clients', payload, `Добавление клиента ${payload.name}`);
+  });
+  wrap.appendChild(addForm);
+
+  const clients = statusData.clients || [];
+  if (clients.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = 'Клиентов пока нет.';
+    wrap.appendChild(empty);
+  } else {
+    const tableWrap = document.createElement('div');
+    tableWrap.className = 'table-wrap';
+    const table = document.createElement('table');
+    table.innerHTML = `
+      <thead>
+        <tr><th>Имя</th><th>IP</th><th>Статус</th><th>Трафик</th><th>Handshake</th><th>Срок</th><th></th></tr>
+      </thead>
+      <tbody></tbody>`;
+    const tbody = table.querySelector('tbody');
+    for (const client of clients) {
+      const tr = document.createElement('tr');
+      const nameTd = document.createElement('td');
+      nameTd.className = 'client-name-cell';
+      nameTd.innerHTML = `<code>${escapeHtml(client.name)}</code>`;
+      tr.appendChild(nameTd);
+      tr.appendChild(Object.assign(document.createElement('td'), { textContent: client.ip || '—' }));
+      const statusTd = document.createElement('td');
+      const statusBadge = document.createElement('span');
+      const code = String(client.status_code || '');
+      statusBadge.className = `badge ${code === 'recent' || code === 'active' ? 'ok' : ''}`;
+      statusBadge.textContent = client.status || code || '—';
+      statusTd.appendChild(statusBadge);
+      tr.appendChild(statusTd);
+      tr.appendChild(Object.assign(document.createElement('td'), {
+        textContent: `↓ ${formatBytes(client.rx)} / ↑ ${formatBytes(client.tx)}`,
+      }));
+      tr.appendChild(Object.assign(document.createElement('td'), {
+        textContent: formatEpoch(client.last_handshake),
+      }));
+      tr.appendChild(Object.assign(document.createElement('td'), {
+        textContent: client.expires_at ? formatEpoch(client.expires_at) : 'бессрочно',
+      }));
+      const actionsTd = document.createElement('td');
+      actionsTd.className = 'actions';
+
+      const qrBtn = document.createElement('button');
+      qrBtn.type = 'button';
+      qrBtn.className = 'secondary small';
+      qrBtn.textContent = 'Конфиг / QR';
+      qrBtn.addEventListener('click', async () => {
+        try {
+          setBusy(true);
+          const content = await api(`/api/awg-servers/${encodeURIComponent(server.id)}/clients/${encodeURIComponent(client.name)}/config`);
+          openQrCode(String(content), client.name, server.name);
+        } catch (err) {
+          showError(err.message);
+        } finally {
+          setBusy(false);
+        }
+      });
+      actionsTd.appendChild(qrBtn);
+      actionsTd.appendChild(document.createTextNode(' '));
+
+      const regenBtn = document.createElement('button');
+      regenBtn.type = 'button';
+      regenBtn.className = 'secondary small';
+      regenBtn.textContent = 'Regen';
+      regenBtn.addEventListener('click', async () => {
+        await runAwgServerAction(
+          server,
+          `clients/${encodeURIComponent(client.name)}/regen`,
+          {},
+          `Перегенерация клиента ${client.name}`,
+        );
+      });
+      actionsTd.appendChild(regenBtn);
+      actionsTd.appendChild(document.createTextNode(' '));
+
+      const expiryBtn = document.createElement('button');
+      expiryBtn.type = 'button';
+      expiryBtn.className = 'secondary small';
+      expiryBtn.textContent = 'Срок';
+      expiryBtn.addEventListener('click', async () => {
+        const duration = prompt(
+          `Срок действия для «${client.name}» (1h, 12h, 1d, 7d, 30d, 4w). Пустое значение — снять срок.`,
+          '7d',
+        );
+        if (duration === null) return;
+        const trimmed = duration.trim();
+        await runAwgServerAction(
+          server,
+          `clients/${encodeURIComponent(client.name)}/expiry`,
+          trimmed ? { action: 'set', duration: trimmed } : { action: 'clear' },
+          `Изменение срока клиента ${client.name}`,
+        );
+      });
+      actionsTd.appendChild(expiryBtn);
+      actionsTd.appendChild(document.createTextNode(' '));
+
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'secondary small';
+      renameBtn.textContent = 'Переименовать';
+      renameBtn.addEventListener('click', async () => {
+        const newName = prompt(`Новое имя для клиента «${client.name}»:`, client.name);
+        if (!newName || newName.trim() === client.name) return;
+        await runAwgServerAction(
+          server,
+          `clients/${encodeURIComponent(client.name)}/rename`,
+          { new_name: newName.trim() },
+          `Переименование клиента ${client.name}`,
+        );
+      });
+      actionsTd.appendChild(renameBtn);
+      actionsTd.appendChild(document.createTextNode(' '));
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'danger small';
+      removeBtn.textContent = 'Удалить';
+      removeBtn.addEventListener('click', async () => {
+        if (!confirm(`Удалить клиента «${client.name}» с VPN-сервера «${server.name}»?`)) return;
+        try {
+          setBusy(true);
+          const data = await api(
+            `/api/awg-servers/${encodeURIComponent(server.id)}/clients/${encodeURIComponent(client.name)}`,
+            { method: 'DELETE' },
+          );
+          await loadAwgServerStatus(server.id);
+          renderResult([{
+            router_name: `${server.name}: удаление клиента ${client.name}`,
+            ok: true,
+            output: awgActionResultOutput(data) || 'Клиент удалён.',
+          }]);
+        } catch (err) {
+          showError(err.message);
+        } finally {
+          setBusy(false);
+        }
+      });
+      actionsTd.appendChild(removeBtn);
+      tr.appendChild(actionsTd);
+      tbody.appendChild(tr);
+    }
+    tableWrap.appendChild(table);
+    wrap.appendChild(tableWrap);
+  }
+
+  // Пиры и AllowedIPs в awg0.conf
+  const peersTitle = document.createElement('h3');
+  peersTitle.textContent = 'Пиры в awg0.conf — редактирование AllowedIPs';
+  wrap.appendChild(peersTitle);
+  const peersHint = document.createElement('p');
+  peersHint.className = 'hint';
+  peersHint.textContent = 'Изменения вносятся напрямую в /etc/amnezia/amneziawg/awg0.conf и применяются к интерфейсу awg0 через awg syncconf.';
+  wrap.appendChild(peersHint);
+  const peers = statusData.peers || [];
+  if (peers.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = 'Пиров в awg0.conf нет.';
+    wrap.appendChild(empty);
+  } else {
+    const peersWrap = document.createElement('div');
+    peersWrap.className = 'table-wrap';
+    const peersTable = document.createElement('table');
+    peersTable.innerHTML = `
+      <thead>
+        <tr><th>Пир</th><th>PublicKey</th><th>AllowedIPs</th><th></th></tr>
+      </thead>
+      <tbody></tbody>`;
+    const peersBody = peersTable.querySelector('tbody');
+    for (const peer of peers) {
+      const tr = document.createElement('tr');
+      const nameTd = document.createElement('td');
+      nameTd.innerHTML = `<code>${escapeHtml(peer.display_name || peer.name || 'пир')}</code>`;
+      tr.appendChild(nameTd);
+      const keyTd = document.createElement('td');
+      const keyCode = document.createElement('code');
+      keyCode.title = peer.public_key || '';
+      keyCode.textContent = peer.public_key ? `${peer.public_key.slice(0, 18)}…` : '—';
+      keyTd.appendChild(keyCode);
+      tr.appendChild(keyTd);
+      const allowedTd = document.createElement('td');
+      const allowedInput = document.createElement('input');
+      allowedInput.className = 'allowed-ips-input';
+      allowedInput.value = peer.allowed_ips || '';
+      allowedInput.placeholder = '10.9.8.2/32';
+      allowedTd.appendChild(allowedInput);
+      tr.appendChild(allowedTd);
+      const saveTd = document.createElement('td');
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'primary-action small';
+      saveBtn.textContent = 'Сохранить AllowedIPs';
+      saveBtn.addEventListener('click', async () => {
+        if (!allowedInput.value.trim()) {
+          showError('Укажите AllowedIPs пира');
+          return;
+        }
+        await runAwgServerAction(
+          server,
+          'peers/allowed-ips',
+          {
+            peer_name: peer.name || '',
+            peer_public_key: peer.public_key || '',
+            allowed_ips: allowedInput.value.trim(),
+          },
+          `AllowedIPs пира ${peer.display_name || peer.name || peer.public_key}`,
+        );
+      });
+      saveTd.appendChild(saveBtn);
+      tr.appendChild(saveTd);
+      peersBody.appendChild(tr);
+    }
+    peersWrap.appendChild(peersTable);
+    wrap.appendChild(peersWrap);
+  }
+
+  return wrap;
+}
+
+function renderAwgServers() {
+  const list = $('#awg-servers-list');
+  if (!list) return;
+  list.innerHTML = '';
+  if (state.awgServers.length === 0) {
+    const p = document.createElement('section');
+    p.className = 'card';
+    p.innerHTML = '<p class="empty">Удалённые VPN-серверы AmneziaWG 3.1 ещё не добавлены.</p>';
+    list.appendChild(p);
+    return;
+  }
+  for (const server of state.awgServers) {
+    const card = document.createElement('section');
+    card.className = 'card';
+    const header = document.createElement('div');
+    header.className = 'section-head';
+    const titleWrap = document.createElement('div');
+    titleWrap.innerHTML = `
+      <h2>${escapeHtml(server.name)}</h2>
+      <p class="hint"><code>${escapeHtml(server.username)}@${escapeHtml(server.host)}:${escapeHtml(String(server.port))}</code> · SSH: ${server.auth_type === 'key' ? 'ключ' : 'пароль'}${server.backend_version ? ` · бэкенд v${escapeHtml(server.backend_version)}` : ''}${server.last_status_at ? ` · состояние: ${escapeHtml(formatDate(server.last_status_at))}` : ''}</p>`;
+    header.appendChild(titleWrap);
+    const headerActions = document.createElement('div');
+    headerActions.className = 'actions-row';
+
+    const statusBtn = document.createElement('button');
+    statusBtn.type = 'button';
+    statusBtn.className = 'primary-action';
+    statusBtn.textContent = 'Обновить состояние';
+    statusBtn.addEventListener('click', async () => {
+      try {
+        setBusy(true);
+        await loadAwgServerStatus(server.id);
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+    headerActions.appendChild(statusBtn);
+
+    const installBtn = document.createElement('button');
+    installBtn.type = 'button';
+    installBtn.className = 'secondary';
+    installBtn.textContent = 'Проверить / обновить бэкенд';
+    installBtn.addEventListener('click', async () => {
+      await runAwgServerAction(server, 'install', {}, 'Установка/проверка бэкенда', false);
+    });
+    headerActions.appendChild(installBtn);
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'danger small';
+    deleteBtn.textContent = 'Удалить сервер';
+    deleteBtn.addEventListener('click', async () => {
+      if (!confirm(`Удалить VPN-сервер «${server.name}» (${server.host}) из приложения? Бэкенд на самом сервере останется.`)) return;
+      try {
+        setBusy(true);
+        await api(`/api/awg-servers/${encodeURIComponent(server.id)}`, { method: 'DELETE' });
+        delete state.awgServerStates[server.id];
+        await refresh();
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+    headerActions.appendChild(deleteBtn);
+    header.appendChild(headerActions);
+    card.appendChild(header);
+
+    const statusData = state.awgServerStates[server.id];
+    if (!statusData) {
+      const hint = document.createElement('p');
+      hint.className = 'hint';
+      hint.textContent = 'Нажмите «Обновить состояние», чтобы получить данные с VPN-сервера.';
+      card.appendChild(hint);
+    } else {
+      card.appendChild(renderAwgServerStatusPanel(server, statusData));
+    }
+    list.appendChild(card);
+  }
+}
+
 //------------------------------------Группы роутеров------------------------------------
 
 function renderGroupDoh(selectedUrls = null) {
@@ -1295,6 +1874,7 @@ async function refresh() {
   state.routers = data.routers || [];
   state.wgServers = data.wg_servers || {};
   state.amneziaServers = data.amnezia_servers || [];
+  state.awgServers = data.awg_servers || [];
   state.groups = data.groups || [];
   state.domainLists = data.domain_lists || [];
   state.domainListsDefaultsLoadedAt = data.domain_lists_defaults_loaded_at || '';
@@ -1312,6 +1892,7 @@ async function refresh() {
   renderWgTab();
   renderDomainLists();
   renderAmnezia();
+  renderAwgServers();
   renderGroups();
   applyBusyState();
 }
@@ -1578,6 +2159,40 @@ function bindForms() {
         router_name: 'Списки доменов',
         ok: true,
         output: `Загружено списков по умолчанию: ${(data.lists || []).length}. Не забудьте применить маршруты на роутерах.`,
+      }]);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  // Сервер AmneziaWG 3.1: добавить удалённый VPN-сервер
+  $('#awg-server-create-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const keyValue = $('#awg-server-key').value.trim();
+    const payload = {
+      name: $('#awg-server-name').value.trim(),
+      host: $('#awg-server-host').value.trim(),
+      port: Number($('#awg-server-port').value) || 22,
+      username: $('#awg-server-user').value.trim() || 'root',
+    };
+    if (keyValue) {
+      payload.private_key = keyValue;
+    } else {
+      payload.password = $('#awg-server-password').value;
+    }
+    try {
+      setBusy(true);
+      const data = await api('/api/awg-servers', { method: 'POST', body: payload });
+      event.target.reset();
+      $('#awg-server-user').value = 'root';
+      $('#awg-server-port').value = '22';
+      await refresh();
+      renderResult([{
+        router_name: `VPN-сервер «${data.server?.name || payload.name}»`,
+        ok: true,
+        output: `Бэкенд установлен и проверен: ${JSON.stringify(data.probe || {}, null, 2)}`,
       }]);
     } catch (err) {
       showError(err.message);

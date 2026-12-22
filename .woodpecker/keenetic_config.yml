@@ -5,6 +5,7 @@ when:
     path:
       include:
         - app.py
+        - awg_agent.py
         - app.js
         - qrcode.js
         - index.html

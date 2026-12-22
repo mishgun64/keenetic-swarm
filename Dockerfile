@@ -15,7 +15,13 @@ WORKDIR /app
 COPY --from=gokeenapi /opt/gokeenapi/gokeenapi /usr/local/bin/gokeenapi
 RUN chmod 0755 /usr/local/bin/gokeenapi
 
-COPY app.py index.html app.js qrcode.js style.css ./
+# SSH-клиент нужен для управления удалёнными серверами AmneziaWG 3.1
+# (бэкенд awg_agent.py устанавливается на VPN-сервер по SSH).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssh-client \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY app.py awg_agent.py index.html app.js qrcode.js style.css ./
 
 ENV PYTHONUNBUFFERED=1 \
     TZ=Europe/Moscow \

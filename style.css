@@ -235,7 +235,17 @@ label.checkbox-label input { width: auto; }
 }
 
 button.primary-action { font-weight: 600; }
-button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+button.secondary {
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  font-weight: 500;
+}
+button.secondary:hover {
+  background: color-mix(in srgb, var(--accent) 20%, var(--card));
+  border-color: var(--accent);
+  filter: none;
+}
 button.danger { background: var(--danger); }
 button.small { padding: 4px 9px; font-size: 12px; }
 

@@ -781,6 +781,35 @@ function renderAmneziaClients() {
       router_name: router.name,
       router_ip: router.ip,
       enabled: false,
+      active_config: 'primary',
+      configs: {
+        primary: {
+          slot: 'primary',
+          remote_server_id: '',
+          remote_server_name: '',
+          client_name: '',
+          connection_name: '',
+          config_uploaded: false,
+          config_filename: '',
+          uploaded_at: '',
+          interface_id: '',
+          applied_at: '',
+          config_dirty: false,
+        },
+        backup: {
+          slot: 'backup',
+          remote_server_id: '',
+          remote_server_name: '',
+          client_name: '',
+          connection_name: '',
+          config_uploaded: false,
+          config_filename: '',
+          uploaded_at: '',
+          interface_id: '',
+          applied_at: '',
+          config_dirty: false,
+        },
+      },
       remote_server_id: '',
       remote_server_name: '',
       client_name: '',
@@ -801,9 +830,11 @@ function renderAmneziaClients() {
     const header = document.createElement('div');
     header.className = 'section-head';
     const titleWrap = document.createElement('div');
+    const activeSlot = profile.active_config === 'backup' ? 'backup' : 'primary';
+    const activeSlotLabel = activeSlot === 'backup' ? 'резервный' : 'основной';
     const connectionText = profile.connection_name
-      ? ` · подключение: <strong>${escapeHtml(profile.connection_name)}</strong>`
-      : '';
+      ? ` · подключение: <strong>${escapeHtml(profile.connection_name)}</strong> · активный конфиг: ${activeSlotLabel}`
+      : ` · активный конфиг: ${activeSlotLabel}`;
     titleWrap.innerHTML = `<h2>${escapeHtml(router.name)}</h2><p class="hint"><code>${escapeHtml(router.ip)}</code>${connectionText}</p>`;
     header.appendChild(titleWrap);
 
@@ -854,93 +885,186 @@ function renderAmneziaClients() {
     header.appendChild(headerRight);
     card.appendChild(header);
 
-    // Выбор конфига пира
+    // Конфиги пира: основной и резервный
     const configBlock = document.createElement('div');
     configBlock.className = 'domain-route-block';
+    const configHead = document.createElement('div');
+    configHead.className = 'section-head';
+    const configHeadText = document.createElement('div');
     const configTitle = document.createElement('h3');
-    configTitle.textContent = 'Конфиг пира';
-    configBlock.appendChild(configTitle);
+    configTitle.textContent = 'Конфиги AmneziaWG 3.1: основной и резервный';
+    configHeadText.appendChild(configTitle);
+    const configHeadHint = document.createElement('p');
+    configHeadHint.className = 'hint';
+    configHeadHint.textContent = `Активный конфиг: ${activeSlotLabel}. При переключении выбранный конфиг применяется на роутере, а списки доменов заново применяются через его интерфейс.`;
+    configHeadText.appendChild(configHeadHint);
+    configHead.appendChild(configHeadText);
 
-    const selectRow = document.createElement('div');
-    selectRow.className = 'inline-form';
-    const selectLabel = document.createElement('label');
-    selectLabel.textContent = 'Серверы AmneziaWG 3.1 → клиент (пир)';
-    const select = document.createElement('select');
-    const placeholder = document.createElement('option');
-    placeholder.value = '';
-    placeholder.textContent = state.awgServers.length === 0
-      ? '— сначала добавьте сервер AmneziaWG 3.1 —'
-      : (state.amneziaPeerOptions.length === 0
-        ? '— список пиров не загружен —'
-        : '— выберите конфиг пира —');
-    select.appendChild(placeholder);
-    for (const serverInfo of state.amneziaPeerServers) {
-      if (!serverInfo.clients || serverInfo.clients.length === 0) continue;
-      const group = document.createElement('optgroup');
-      group.label = serverInfo.name;
-      for (const option of serverInfo.clients) {
-        const opt = document.createElement('option');
-        opt.value = amneziaPeerKey(option);
-        const parts = [option.client_name];
-        if (option.ip) parts.push(option.ip);
-        if (option.status) parts.push(option.status);
-        opt.textContent = parts.join(' · ');
-        group.appendChild(opt);
-      }
-      select.appendChild(group);
+    const targetSlot = activeSlot === 'primary' ? 'backup' : 'primary';
+    const targetSlotLabel = targetSlot === 'backup' ? 'резервный' : 'основной';
+    const targetConfig = (profile.configs && profile.configs[targetSlot]) || {};
+    const switchBtn = document.createElement('button');
+    switchBtn.type = 'button';
+    switchBtn.className = 'secondary';
+    switchBtn.textContent = targetSlot === 'backup'
+      ? 'Переключить на резервный конфиг'
+      : 'Переключить обратно на основной конфиг';
+    switchBtn.disabled = !targetConfig.config_uploaded;
+    if (!targetConfig.config_uploaded) {
+      switchBtn.title = `Сначала задайте ${targetSlotLabel} конфиг`;
     }
-    const selectedOption = findAmneziaSelectedPeer(profile);
-    if (selectedOption) {
-      select.value = amneziaPeerKey(selectedOption);
-    } else if (profile.remote_server_name || profile.client_name) {
-      const legacy = document.createElement('option');
-      legacy.value = '__current__';
-      legacy.textContent = `${profile.remote_server_name || 'сервер'} / ${profile.client_name || profile.config_filename || 'конфиг'} (текущий)`;
-      select.appendChild(legacy);
-      select.value = '__current__';
-    }
-    selectLabel.appendChild(select);
-    selectRow.appendChild(selectLabel);
-
-    const applyConfigBtn = document.createElement('button');
-    applyConfigBtn.type = 'button';
-    applyConfigBtn.className = 'primary-action';
-    applyConfigBtn.textContent = 'Выбрать конфиг и применить';
-    applyConfigBtn.disabled = state.amneziaPeerOptions.length === 0;
-    applyConfigBtn.addEventListener('click', async () => {
-      const value = select.value;
-      if (!value || value === '__current__') {
-        showError('Выберите конфиг пира из списка');
-        return;
-      }
-      const sep = value.indexOf('::');
-      const serverId = value.slice(0, sep);
-      const clientName = value.slice(sep + 2);
+    switchBtn.addEventListener('click', async () => {
+      if (!confirm(`Переключить роутер ${router.name} (${router.ip}) на ${targetSlotLabel} конфиг и применить списки доменов?`)) return;
       try {
         setBusy(true);
-        const data = await api(`/api/amnezia/clients/${encodeURIComponent(router.id)}/peer`, {
+        const data = await api(`/api/amnezia/clients/${encodeURIComponent(router.id)}/switch`, {
           method: 'POST',
-          body: { server_id: serverId, client_name: clientName },
+          body: { slot: targetSlot },
         });
         if (data.profile) setAmneziaClientProfile(data.profile);
         renderAmneziaClients();
-        if (Array.isArray(data.results) && data.results.length > 0) {
-          renderResult(data.results);
-        } else {
-          renderResult([{
-            router_name: `Роутер ${router.name}`,
-            ok: true,
-            output: `Выбран конфиг пира ${clientName} (${profile.remote_server_name || serverId}).`,
-          }]);
-        }
+        renderResult(data.results || []);
       } catch (err) {
         showError(err.message);
       } finally {
         setBusy(false);
       }
     });
-    selectRow.appendChild(applyConfigBtn);
-    if (profile.config_uploaded || profile.remote_server_name) {
+    configHead.appendChild(switchBtn);
+    configBlock.appendChild(configHead);
+
+    const slotDefs = [
+      { key: 'primary', label: 'Основной конфиг' },
+      { key: 'backup', label: 'Резервный конфиг' },
+    ];
+    for (const slotDef of slotDefs) {
+      const cfg = (profile.configs && profile.configs[slotDef.key]) || {};
+      const slotBlock = document.createElement('div');
+      slotBlock.className = `config-slot${slotDef.key === activeSlot ? ' active' : ''}`;
+
+      const slotHead = document.createElement('div');
+      slotHead.className = 'section-head';
+      const slotTitle = document.createElement('h4');
+      slotTitle.textContent = slotDef.label;
+      slotHead.appendChild(slotTitle);
+      const slotBadges = document.createElement('div');
+      slotBadges.className = 'actions-row';
+      if (slotDef.key === activeSlot) {
+        const activeBadge = document.createElement('span');
+        activeBadge.className = 'badge ok';
+        activeBadge.textContent = 'Активный';
+        slotBadges.appendChild(activeBadge);
+      }
+      if (cfg.config_dirty) {
+        const dirtyBadge = document.createElement('span');
+        dirtyBadge.className = 'badge warn';
+        dirtyBadge.textContent = 'Требует применения';
+        slotBadges.appendChild(dirtyBadge);
+      }
+      slotHead.appendChild(slotBadges);
+      slotBlock.appendChild(slotHead);
+
+      const selectRow = document.createElement('div');
+      selectRow.className = 'inline-form';
+      const selectLabel = document.createElement('label');
+      selectLabel.textContent = `${slotDef.label}: сервер AmneziaWG 3.1 → клиент (пир)`;
+      const select = document.createElement('select');
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = state.awgServers.length === 0
+        ? '— сначала добавьте сервер AmneziaWG 3.1 —'
+        : (state.amneziaPeerOptions.length === 0
+          ? '— список пиров не загружен —'
+          : '— выберите конфиг пира —');
+      select.appendChild(placeholder);
+      for (const serverInfo of state.amneziaPeerServers) {
+        if (!serverInfo.clients || serverInfo.clients.length === 0) continue;
+        const group = document.createElement('optgroup');
+        group.label = serverInfo.name;
+        for (const option of serverInfo.clients) {
+          const opt = document.createElement('option');
+          opt.value = amneziaPeerKey(option);
+          const parts = [option.client_name];
+          if (option.ip) parts.push(option.ip);
+          if (option.status) parts.push(option.status);
+          opt.textContent = parts.join(' · ');
+          group.appendChild(opt);
+        }
+        select.appendChild(group);
+      }
+      const selectedOption = findAmneziaSelectedPeer(cfg);
+      if (selectedOption) {
+        select.value = amneziaPeerKey(selectedOption);
+      } else if (cfg.remote_server_name || cfg.client_name) {
+        const legacy = document.createElement('option');
+        legacy.value = '__current__';
+        legacy.textContent = `${cfg.remote_server_name || 'сервер'} / ${cfg.client_name || cfg.config_filename || 'конфиг'} (текущий)`;
+        select.appendChild(legacy);
+        select.value = '__current__';
+      }
+      selectLabel.appendChild(select);
+      selectRow.appendChild(selectLabel);
+
+      const applyConfigBtn = document.createElement('button');
+      applyConfigBtn.type = 'button';
+      applyConfigBtn.className = slotDef.key === activeSlot ? 'primary-action' : 'secondary';
+      applyConfigBtn.textContent = 'Выбрать конфиг и применить';
+      applyConfigBtn.disabled = state.amneziaPeerOptions.length === 0;
+      applyConfigBtn.addEventListener('click', async () => {
+        const value = select.value;
+        if (!value || value === '__current__') {
+          showError('Выберите конфиг пира из списка');
+          return;
+        }
+        const sep = value.indexOf('::');
+        const serverId = value.slice(0, sep);
+        const clientName = value.slice(sep + 2);
+        try {
+          setBusy(true);
+          const data = await api(`/api/amnezia/clients/${encodeURIComponent(router.id)}/peer`, {
+            method: 'POST',
+            body: { server_id: serverId, client_name: clientName, slot: slotDef.key },
+          });
+          if (data.profile) setAmneziaClientProfile(data.profile);
+          renderAmneziaClients();
+          if (Array.isArray(data.results) && data.results.length > 0) {
+            renderResult(data.results);
+          } else {
+            renderResult([{
+              router_name: `Роутер ${router.name}`,
+              ok: true,
+              output: `Выбран ${slotDef.label.toLowerCase()} ${clientName} (${cfg.remote_server_name || serverId}).`,
+            }]);
+          }
+        } catch (err) {
+          showError(err.message);
+        } finally {
+          setBusy(false);
+        }
+      });
+      selectRow.appendChild(applyConfigBtn);
+      slotBlock.appendChild(selectRow);
+
+      const configInfo = document.createElement('p');
+      configInfo.className = 'hint';
+      if (cfg.config_uploaded) {
+        const applied = cfg.config_dirty
+          ? ' · требует применения при включении'
+          : (cfg.applied_at ? ` · применён: ${formatDate(cfg.applied_at)}` : '');
+        const iface = cfg.interface_id ? ` · интерфейс <code>${escapeHtml(cfg.interface_id)}</code>` : '';
+        configInfo.innerHTML = `Выбран: <strong>${escapeHtml(cfg.remote_server_name || '—')} / ${escapeHtml(cfg.client_name || '—')}</strong> · файл <code>${escapeHtml(cfg.config_filename || 'config.conf')}</code> · загружен: ${escapeHtml(formatDate(cfg.uploaded_at))}${iface}${applied}`;
+      } else {
+        configInfo.textContent = `${slotDef.label} ещё не выбран.`;
+      }
+      slotBlock.appendChild(configInfo);
+      configBlock.appendChild(slotBlock);
+    }
+
+    const configsList = Object.values(profile.configs || {});
+    const hasAnyConfig = configsList.some((cfg) => cfg && (cfg.config_uploaded || cfg.remote_server_name || cfg.client_name));
+    if (hasAnyConfig) {
+      const removeRow = document.createElement('div');
+      removeRow.className = 'actions-row';
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'danger small';
@@ -959,22 +1083,9 @@ function renderAmneziaClients() {
           setBusy(false);
         }
       });
-      selectRow.appendChild(removeBtn);
+      removeRow.appendChild(removeBtn);
+      configBlock.appendChild(removeRow);
     }
-    configBlock.appendChild(selectRow);
-
-    const configInfo = document.createElement('p');
-    configInfo.className = 'hint';
-    if (profile.config_uploaded) {
-      const applied = profile.config_dirty
-        ? ' · требует применения при включении'
-        : (profile.applied_at ? ` · применён: ${formatDate(profile.applied_at)}` : '');
-      const iface = profile.interface_id ? ` · интерфейс <code>${escapeHtml(profile.interface_id)}</code>` : '';
-      configInfo.innerHTML = `Выбран: <strong>${escapeHtml(profile.remote_server_name || '—')} / ${escapeHtml(profile.client_name || '—')}</strong> · файл <code>${escapeHtml(profile.config_filename || 'config.conf')}</code> · загружен: ${escapeHtml(formatDate(profile.uploaded_at))}${iface}${applied}`;
-    } else {
-      configInfo.textContent = 'Конфиг пира ещё не выбран.';
-    }
-    configBlock.appendChild(configInfo);
     card.appendChild(configBlock);
 
     // Списки доменов для роутера

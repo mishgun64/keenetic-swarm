@@ -472,3 +472,16 @@ pre {
 }
 .router-domain-override summary { padding: 10px 12px; }
 .router-domain-override .domain-list-editor { padding: 10px 12px; }
+
+.config-slot {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 10px;
+}
+.config-slot.active {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+}
+.config-slot .section-head { margin-bottom: 4px; }
+.config-slot h4 { margin: 0; font-size: 14px; }
+.config-slot .actions-row { margin: 0; }

@@ -54,6 +54,8 @@ KEENETIC_UI_PASSWORD.
   POST   /api/amnezia/servers/<sid>/routers/<rid>/domain-lists/<lid>  изменить домены списка для роутера
   DELETE /api/amnezia/servers/<sid>/routers/<rid>/domain-lists/<lid>  сбросить изменения доменов роутера
   POST   /api/amnezia/servers/<sid>/routers/<rid>/domain-routes  применить DNS-маршруты
+  POST   /api/amnezia/clients/<rid>/peer     выбрать основной/резервный конфиг пира
+  POST   /api/amnezia/clients/<rid>/switch   переключить конфиг и применить списки доменов
   GET    /api/awg-servers                    удалённые серверы AmneziaWG 3.1
   POST   /api/awg-servers                    добавить VPN-сервер и установить бэкенд
   GET    /api/awg-servers/<id>/status        состояние VPN-сервера, клиенты, пиры
@@ -71,6 +73,7 @@ KEENETIC_UI_PASSWORD.
 """
 
 import base64
+import copy
 import hashlib
 import hmac
 import ipaddress
@@ -210,6 +213,7 @@ def ensure_dirs():
         save_routers([])
     if not AMNEZIA_SERVERS_FILE.exists():
         save_amnezia({"servers": []})
+    migrate_legacy_amnezia_client_configs()
     if not AMNEZIA_CLIENTS_FILE.exists():
         save_amnezia_clients(migrate_amnezia_clients_store())
     if not AWG_REMOTE_SERVERS_FILE.exists():
@@ -1337,9 +1341,18 @@ def validate_amnezia_conf(text):
 
 #------------------------------------Клиенты AmneziaWG 3.1 (подключения роутеров)------------------------------------
 
-def new_amnezia_client_profile():
+AMNEZIA_CLIENT_CONFIG_SLOTS = ("primary", "backup")
+
+
+def normalize_amnezia_config_slot(value, default="primary"):
+    slot = str(value or "").strip().lower()
+    if slot in AMNEZIA_CLIENT_CONFIG_SLOTS:
+        return slot
+    return default
+
+
+def new_amnezia_config_slot():
     return {
-        "enabled": False,
         "remote_server_id": "",
         "remote_server_name": "",
         "client_name": "",
@@ -1348,12 +1361,47 @@ def new_amnezia_client_profile():
         "applied_at": "",
         "applied_config_uploaded_at": "",
         "interface_id": "",
+    }
+
+
+def new_amnezia_client_profile():
+    return {
+        "enabled": False,
+        "active_config": "primary",
+        "configs": {
+            slot: new_amnezia_config_slot()
+            for slot in AMNEZIA_CLIENT_CONFIG_SLOTS
+        },
         "excluded_domain_lists": [],
         "domain_list_overrides": {},
         "domain_routes_applied_at": "",
         "domain_routes_applied_signature": "",
         "updated": "",
     }
+
+
+def normalize_amnezia_config_slot_data(raw):
+    slot = new_amnezia_config_slot()
+    if isinstance(raw, dict):
+        for key in slot:
+            slot[key] = str(raw.get(key) or "")
+    return slot
+
+
+def amnezia_profile_config(profile, slot=None):
+    info = profile if isinstance(profile, dict) else {}
+    slot_name = normalize_amnezia_config_slot(
+        slot if slot is not None else info.get("active_config"), "primary"
+    )
+    configs = info.get("configs")
+    if not isinstance(configs, dict):
+        configs = {}
+        info["configs"] = configs
+    cfg = configs.get(slot_name)
+    if not isinstance(cfg, dict):
+        cfg = new_amnezia_config_slot()
+        configs[slot_name] = cfg
+    return cfg
 
 
 def load_amnezia_clients():
@@ -1368,30 +1416,33 @@ def load_amnezia_clients():
         if not isinstance(raw, dict):
             continue
         profile = new_amnezia_client_profile()
-        profile.update(raw)
-        profile["enabled"] = bool(profile.get("enabled"))
+        profile["enabled"] = bool(raw.get("enabled"))
+        has_configs = isinstance(raw.get("configs"), dict)
+        for slot in AMNEZIA_CLIENT_CONFIG_SLOTS:
+            if has_configs:
+                source = raw["configs"].get(slot)
+            elif slot == "primary":
+                source = raw
+            else:
+                source = None
+            profile["configs"][slot] = normalize_amnezia_config_slot_data(source)
+        profile["active_config"] = normalize_amnezia_config_slot(
+            raw.get("active_config"), "primary"
+        )
         profile["excluded_domain_lists"] = [
             str(item)
-            for item in (profile.get("excluded_domain_lists") or [])
+            for item in (raw.get("excluded_domain_lists") or [])
             if isinstance(item, str)
         ]
         profile["domain_list_overrides"] = normalize_domain_list_overrides(
-            profile.get("domain_list_overrides")
+            raw.get("domain_list_overrides")
         )
         for key in (
-            "remote_server_id",
-            "remote_server_name",
-            "client_name",
-            "config_filename",
-            "uploaded_at",
-            "applied_at",
-            "applied_config_uploaded_at",
-            "interface_id",
             "domain_routes_applied_at",
             "domain_routes_applied_signature",
             "updated",
         ):
-            profile[key] = str(profile.get(key) or "")
+            profile[key] = str(raw.get(key) or "")
         cleaned[router_id] = profile
     return {"routers": cleaned}
 
@@ -1400,16 +1451,67 @@ def save_amnezia_clients(data):
     atomic_write_json(AMNEZIA_CLIENTS_FILE, data, mode=0o600)
 
 
-def amnezia_client_conf_path(router_id):
+def amnezia_client_conf_path(router_id, slot="primary"):
+    slot_name = normalize_amnezia_config_slot(slot, "primary")
+    return AMNEZIA_CLIENT_CONFIGS_DIR / f"{router_id}.{slot_name}.conf"
+
+
+def amnezia_client_legacy_conf_path(router_id):
     return AMNEZIA_CLIENT_CONFIGS_DIR / f"{router_id}.conf"
 
 
-def amnezia_client_connection_name(profile):
-    server_name = str((profile or {}).get("remote_server_name") or "").strip()
-    client_name = str((profile or {}).get("client_name") or "").strip()
+def amnezia_client_all_conf_paths(router_id):
+    paths = [amnezia_client_conf_path(router_id, slot) for slot in AMNEZIA_CLIENT_CONFIG_SLOTS]
+    paths.append(amnezia_client_legacy_conf_path(router_id))
+    return paths
+
+
+def migrate_legacy_amnezia_client_configs():
+    """Переносит старые <router_id>.conf в <router_id>.primary.conf."""
+    for legacy in AMNEZIA_CLIENT_CONFIGS_DIR.glob("*.conf"):
+        name = legacy.name
+        parts = name[:-5].split(".")
+        if len(parts) != 1:
+            continue
+        target = amnezia_client_conf_path(parts[0], "primary")
+        if target.exists():
+            continue
+        try:
+            os.replace(legacy, target)
+        except OSError:
+            log.warning("Не удалось перенести конфиг AmneziaWG %s", legacy)
+
+
+def amnezia_client_connection_name(profile, slot=None):
+    if isinstance(profile, dict) and isinstance(profile.get("configs"), dict):
+        config = amnezia_profile_config(profile, slot)
+    else:
+        config = profile if isinstance(profile, dict) else {}
+    server_name = str((config or {}).get("remote_server_name") or "").strip()
+    client_name = str((config or {}).get("client_name") or "").strip()
     if server_name and client_name:
         return f"{server_name} / {client_name}"
     return server_name or client_name or "AmneziaWG"
+
+
+def public_amnezia_client_config(router_id, config, slot):
+    info = config if isinstance(config, dict) else new_amnezia_config_slot()
+    conf_path = amnezia_client_conf_path(router_id, slot)
+    uploaded_at = str(info.get("uploaded_at") or "")
+    applied_uploaded_at = str(info.get("applied_config_uploaded_at") or "")
+    return {
+        "slot": slot,
+        "remote_server_id": info.get("remote_server_id", ""),
+        "remote_server_name": info.get("remote_server_name", ""),
+        "client_name": info.get("client_name", ""),
+        "connection_name": amnezia_client_connection_name(info),
+        "config_uploaded": conf_path.is_file(),
+        "config_filename": info.get("config_filename", ""),
+        "uploaded_at": uploaded_at,
+        "interface_id": info.get("interface_id", ""),
+        "applied_at": info.get("applied_at", ""),
+        "config_dirty": bool(uploaded_at) and applied_uploaded_at != uploaded_at,
+    }
 
 
 def public_amnezia_client(router, profile, domain_lists=None):
@@ -1417,14 +1519,21 @@ def public_amnezia_client(router, profile, domain_lists=None):
         domain_lists = load_domain_lists()["lists"]
     info = profile if isinstance(profile, dict) else new_amnezia_client_profile()
     router_id = router["id"]
-    conf_path = amnezia_client_conf_path(router_id)
+    active_slot = normalize_amnezia_config_slot(info.get("active_config"), "primary")
+    configs_public = {
+        slot: public_amnezia_client_config(
+            router_id, amnezia_profile_config(info, slot), slot
+        )
+        for slot in AMNEZIA_CLIENT_CONFIG_SLOTS
+    }
+    active_config = configs_public[active_slot]
     excluded = [
         str(item)
         for item in (info.get("excluded_domain_lists") or [])
         if isinstance(item, str)
     ]
     overrides = normalize_domain_list_overrides(info.get("domain_list_overrides"))
-    interface_id = info.get("interface_id", "")
+    interface_id = active_config.get("interface_id", "")
     selected = amnezia_selected_domain_lists(domain_lists, info)
     signature = domain_routes_signature(interface_id, selected)
     applied_signature = str(info.get("domain_routes_applied_signature") or "")
@@ -1433,21 +1542,22 @@ def public_amnezia_client(router, profile, domain_lists=None):
         "router_name": router.get("name") or router["ip"],
         "router_ip": router.get("ip") or "",
         "enabled": bool(info.get("enabled")),
-        "remote_server_id": info.get("remote_server_id", ""),
-        "remote_server_name": info.get("remote_server_name", ""),
-        "client_name": info.get("client_name", ""),
-        "connection_name": amnezia_client_connection_name(info),
-        "config_uploaded": conf_path.is_file(),
-        "config_filename": info.get("config_filename", ""),
-        "uploaded_at": info.get("uploaded_at", ""),
+        "active_config": active_slot,
+        "configs": configs_public,
+        "remote_server_id": active_config.get("remote_server_id", ""),
+        "remote_server_name": active_config.get("remote_server_name", ""),
+        "client_name": active_config.get("client_name", ""),
+        "connection_name": active_config.get("connection_name", ""),
+        "config_uploaded": active_config.get("config_uploaded", False),
+        "config_filename": active_config.get("config_filename", ""),
+        "uploaded_at": active_config.get("uploaded_at", ""),
         "interface_id": interface_id,
-        "applied_at": info.get("applied_at", ""),
+        "applied_at": active_config.get("applied_at", ""),
         "excluded_domain_lists": excluded,
         "domain_list_overrides": overrides,
         "domain_routes_applied_at": info.get("domain_routes_applied_at", ""),
         "domain_routes_dirty": applied_signature != signature,
-        "config_dirty": bool(info.get("uploaded_at"))
-        and info.get("applied_config_uploaded_at") != info.get("uploaded_at"),
+        "config_dirty": active_config.get("config_dirty", False),
         "updated": info.get("updated", ""),
     }
 
@@ -1489,7 +1599,7 @@ def migrate_amnezia_clients_store():
             if old_conf.is_file():
                 try:
                     content = old_conf.read_text(encoding="utf-8", errors="replace")
-                    new_conf = amnezia_client_conf_path(router_id)
+                    new_conf = amnezia_client_conf_path(router_id, "primary")
                     new_conf.parent.mkdir(parents=True, exist_ok=True)
                     try:
                         os.chmod(new_conf.parent, 0o700)
@@ -1502,18 +1612,6 @@ def migrate_amnezia_clients_store():
             profile.update(
                 {
                     "enabled": bool(server.get("enabled")),
-                    "remote_server_id": str(remote_match.get("id") or "")
-                    if remote_match
-                    else "",
-                    "remote_server_name": server_name,
-                    "client_name": client_name,
-                    "config_filename": filename,
-                    "uploaded_at": str(assignment.get("uploaded_at") or ""),
-                    "applied_at": str(assignment.get("applied_at") or ""),
-                    "applied_config_uploaded_at": str(
-                        assignment.get("applied_config_uploaded_at") or ""
-                    ),
-                    "interface_id": str(assignment.get("interface_id") or ""),
                     "excluded_domain_lists": list(
                         assignment.get("excluded_domain_lists") or []
                     ),
@@ -1527,6 +1625,23 @@ def migrate_amnezia_clients_store():
                         assignment.get("domain_routes_applied_signature") or ""
                     ),
                     "updated": str(server.get("updated") or ""),
+                }
+            )
+            primary = amnezia_profile_config(profile, "primary")
+            primary.update(
+                {
+                    "remote_server_id": str(remote_match.get("id") or "")
+                    if remote_match
+                    else "",
+                    "remote_server_name": server_name,
+                    "client_name": client_name,
+                    "config_filename": filename,
+                    "uploaded_at": str(assignment.get("uploaded_at") or ""),
+                    "applied_at": str(assignment.get("applied_at") or ""),
+                    "applied_config_uploaded_at": str(
+                        assignment.get("applied_config_uploaded_at") or ""
+                    ),
+                    "interface_id": str(assignment.get("interface_id") or ""),
                 }
             )
             result["routers"][router_id] = profile
@@ -2596,7 +2711,14 @@ def apply_wg_server_to_router(router, server):
 
 #------------------------------------Применение AmneziaWG 3.1------------------------------------
 
-def apply_amnezia_to_router(router, server, assignment, conf_path=None, connection_name=None):
+def apply_amnezia_to_router(
+    router,
+    server,
+    assignment,
+    conf_path=None,
+    connection_name=None,
+    extra_interface_ids=None,
+):
     server_id = server["id"]
     router_id = router["id"]
     if conf_path is None:
@@ -2645,6 +2767,9 @@ def apply_amnezia_to_router(router, server, assignment, conf_path=None, connecti
     to_delete = set(matching)
     if stored_iface:
         to_delete.add(stored_iface)
+    for extra_interface_id in extra_interface_ids or []:
+        if extra_interface_id:
+            to_delete.add(str(extra_interface_id))
     for interface_id in sorted(to_delete):
         rci_delete_interface(client, interface_id)
         output.append(f"Удалён прежний интерфейс {interface_id}")
@@ -3464,6 +3589,9 @@ class Handler(BaseHTTPRequestHandler):
             if action == "peer" and method == "POST":
                 self._select_amnezia_client_peer(router_id)
                 return
+            if action == "switch" and method == "POST":
+                self._switch_amnezia_client_config(router_id)
+                return
             if action == "toggle" and method == "POST":
                 self._toggle_amnezia_client(router_id)
                 return
@@ -3747,9 +3875,9 @@ class Handler(BaseHTTPRequestHandler):
             if router_id in clients_store["routers"]:
                 clients_store["routers"].pop(router_id, None)
                 save_amnezia_clients(clients_store)
-            client_conf = amnezia_client_conf_path(router_id)
-            if client_conf.exists():
-                client_conf.unlink()
+            for client_conf in amnezia_client_all_conf_paths(router_id):
+                if client_conf.exists():
+                    client_conf.unlink()
 
             groups_data = load_groups()
             changed_groups = False
@@ -4277,6 +4405,10 @@ class Handler(BaseHTTPRequestHandler):
         if not ID_RE.match(router_id or ""):
             raise ApiError(400, "Некорректный ID роутера")
         data = self._read_json()
+        raw_slot = data.get("slot")
+        if raw_slot is not None and str(raw_slot).strip().lower() not in AMNEZIA_CLIENT_CONFIG_SLOTS:
+            raise ApiError(400, "Конфиг должен быть primary или backup")
+        slot = normalize_amnezia_config_slot(raw_slot, "primary")
         server_id = str(data.get("server_id") or "")
         client_name = str(data.get("client_name") or "").strip()
         if not ID_RE.match(server_id):
@@ -4308,7 +4440,7 @@ class Handler(BaseHTTPRequestHandler):
         validate_amnezia_conf(normalized)
         server_name = str(remote_snapshot.get("name") or "").strip()
         filename = f"{safe_filename(f'{server_name}-{client_name}', 'amnezia')}.conf"
-        conf_path = amnezia_client_conf_path(router_id)
+        conf_path = amnezia_client_conf_path(router_id, slot)
         conf_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(conf_path.parent, 0o700)
@@ -4320,21 +4452,27 @@ class Handler(BaseHTTPRequestHandler):
         with STATE_LOCK:
             store = load_amnezia_clients()
             profile = store["routers"].get(router_id) or new_amnezia_client_profile()
-            was_enabled = bool(profile.get("enabled"))
-            profile["remote_server_id"] = server_id
-            profile["remote_server_name"] = server_name
-            profile["client_name"] = client_name
-            profile["config_filename"] = filename
-            profile["uploaded_at"] = timestamp
+            active_slot = normalize_amnezia_config_slot(
+                profile.get("active_config"), "primary"
+            )
+            was_enabled = bool(profile.get("enabled")) and active_slot == slot
+            config = amnezia_profile_config(profile, slot)
+            config["remote_server_id"] = server_id
+            config["remote_server_name"] = server_name
+            config["client_name"] = client_name
+            config["config_filename"] = filename
+            config["uploaded_at"] = timestamp
+            config["applied_config_uploaded_at"] = ""
             profile["updated"] = timestamp
             store["routers"][router_id] = profile
             save_amnezia_clients(store)
-            profile_snapshot = dict(profile)
+            profile_snapshot = copy.deepcopy(profile)
             domain_lists = load_domain_lists()["lists"]
 
         results = []
         if was_enabled:
-            conn_name = amnezia_client_connection_name(profile_snapshot)
+            conn_name = amnezia_client_connection_name(profile_snapshot, slot)
+            config_snapshot = amnezia_profile_config(profile_snapshot, slot)
             result_item = {
                 "router_id": router["id"],
                 "router_name": router.get("name") or router["ip"],
@@ -4347,7 +4485,7 @@ class Handler(BaseHTTPRequestHandler):
                     interface_id, output = apply_amnezia_to_router(
                         router,
                         {"id": server_id, "name": conn_name},
-                        profile_snapshot,
+                        config_snapshot,
                         conf_path=conf_path,
                         connection_name=conn_name,
                     )
@@ -4357,9 +4495,10 @@ class Handler(BaseHTTPRequestHandler):
                         store2 = load_amnezia_clients()
                         profile2 = store2["routers"].get(router_id)
                         if profile2 is not None:
-                            profile2["interface_id"] = interface_id
-                            profile2["applied_at"] = now_iso()
-                            profile2["applied_config_uploaded_at"] = profile2.get(
+                            config2 = amnezia_profile_config(profile2, slot)
+                            config2["interface_id"] = interface_id
+                            config2["applied_at"] = now_iso()
+                            config2["applied_config_uploaded_at"] = config2.get(
                                 "uploaded_at", ""
                             )
                             profile2["enabled"] = True
@@ -4383,8 +4522,9 @@ class Handler(BaseHTTPRequestHandler):
                 router, profile or profile_snapshot, domain_lists
             )
         log.info(
-            "Роутер %s: выбран конфиг пира %s с VPN-сервера «%s»",
+            "Роутер %s: выбран конфиг пира %s (%s) с VPN-сервера «%s»",
             router_id,
+            slot,
             client_name,
             server_name,
         )
@@ -4394,6 +4534,164 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": all(item["ok"] for item in results) if results else True,
                 "results": results,
                 "profile": public,
+            },
+        )
+
+    def _switch_amnezia_client_config(self, router_id):
+        if not ID_RE.match(router_id or ""):
+            raise ApiError(400, "Некорректный ID роутера")
+        data = self._read_json(allow_empty=True)
+        raw_slot = data.get("slot")
+        if raw_slot is not None and str(raw_slot).strip().lower() not in AMNEZIA_CLIENT_CONFIG_SLOTS:
+            raise ApiError(400, "Конфиг должен быть primary или backup")
+        router = require_router(router_id)
+        with STATE_LOCK:
+            store = load_amnezia_clients()
+            profile = store["routers"].get(router_id)
+            if profile is None:
+                raise ApiError(
+                    404,
+                    "Для роутера ещё не выбран конфиг пира из вкладки «Серверы AmneziaWG 3.1»",
+                )
+            profile_snapshot = copy.deepcopy(profile)
+            domain_lists = load_domain_lists()["lists"]
+        current_slot = normalize_amnezia_config_slot(
+            profile_snapshot.get("active_config"), "primary"
+        )
+        target_slot = normalize_amnezia_config_slot(
+            raw_slot,
+            "backup" if current_slot == "primary" else "primary",
+        )
+        if raw_slot is None and target_slot == current_slot:
+            target_slot = "backup" if current_slot == "primary" else "primary"
+        target_config = amnezia_profile_config(profile_snapshot, target_slot)
+        conf_path = amnezia_client_conf_path(router_id, target_slot)
+        if not conf_path.is_file():
+            slot_label = "резервный" if target_slot == "backup" else "основной"
+            raise ApiError(400, f"Сначала выберите {slot_label} конфиг пира")
+        current_config = amnezia_profile_config(profile_snapshot, current_slot)
+        old_interface_id = str(current_config.get("interface_id") or "")
+        conn_name = amnezia_client_connection_name(profile_snapshot, target_slot)
+        apply_assignment = dict(target_config)
+        apply_assignment["interface_id"] = ""
+        selected_lists = amnezia_selected_domain_lists(domain_lists, profile_snapshot)
+        result_item = {
+            "router_id": router["id"],
+            "router_name": router.get("name") or router["ip"],
+            "router_ip": router["ip"],
+            "ok": False,
+            "output": "",
+        }
+        config_ok = False
+        routes_ok = False
+        applied_interface_id = ""
+        output_parts = []
+        with OP_LOCK:
+            try:
+                applied_interface_id, config_output = apply_amnezia_to_router(
+                    router,
+                    {"id": target_config.get("remote_server_id") or router_id, "name": conn_name},
+                    apply_assignment,
+                    conf_path=conf_path,
+                    connection_name=conn_name,
+                    extra_interface_ids=[old_interface_id] if old_interface_id else None,
+                )
+                config_ok = True
+                output_parts.append(config_output)
+            except Exception as exc:  # noqa: BLE001
+                output_parts.append(str(exc))
+
+            if config_ok:
+                with STATE_LOCK:
+                    store2 = load_amnezia_clients()
+                    profile2 = store2["routers"].get(router_id)
+                    if profile2 is not None:
+                        target2 = amnezia_profile_config(profile2, target_slot)
+                        target2["interface_id"] = applied_interface_id
+                        target2["applied_at"] = now_iso()
+                        target2["applied_config_uploaded_at"] = target2.get(
+                            "uploaded_at", ""
+                        )
+                        if current_slot != target_slot:
+                            current2 = amnezia_profile_config(profile2, current_slot)
+                            current2["interface_id"] = ""
+                        profile2["active_config"] = target_slot
+                        profile2["enabled"] = True
+                        profile2["updated"] = now_iso()
+                        save_amnezia_clients(store2)
+
+                route_assignment = dict(target_config)
+                route_assignment["interface_id"] = applied_interface_id
+                try:
+                    applied_route_iface, route_output = apply_domain_routes_to_router(
+                        router,
+                        {
+                            "id": target_config.get("remote_server_id") or router_id,
+                            "name": conn_name,
+                        },
+                        route_assignment,
+                        selected_lists,
+                        connection_name=conn_name,
+                    )
+                    applied_interface_id = applied_route_iface
+                    routes_ok = True
+                    output_parts.append(route_output)
+                except Exception as exc:  # noqa: BLE001
+                    output_parts.append(
+                        "Не удалось применить DNS-маршруты списков доменов: " + str(exc)
+                    )
+            else:
+                with STATE_LOCK:
+                    store2 = load_amnezia_clients()
+                    profile2 = store2["routers"].get(router_id)
+                    if profile2 is not None:
+                        current2 = amnezia_profile_config(profile2, current_slot)
+                        current2["interface_id"] = ""
+                        profile2["enabled"] = False
+                        profile2["updated"] = now_iso()
+                        save_amnezia_clients(store2)
+
+        result_item["ok"] = config_ok and routes_ok
+        result_item["output"] = "\n".join(part for part in output_parts if part)
+        with STATE_LOCK:
+            store = load_amnezia_clients()
+            profile = store["routers"].get(router_id)
+            if profile is not None and config_ok:
+                active_slot = normalize_amnezia_config_slot(
+                    profile.get("active_config"), "primary"
+                )
+                active_config2 = amnezia_profile_config(profile, active_slot)
+                active_config2["interface_id"] = applied_interface_id
+                if routes_ok:
+                    profile["domain_routes_applied_at"] = now_iso()
+                    profile["domain_routes_applied_signature"] = domain_routes_signature(
+                        applied_interface_id, selected_lists
+                    )
+                profile["updated"] = now_iso()
+                save_amnezia_clients(store)
+            public = public_amnezia_client(
+                router,
+                profile or profile_snapshot,
+                domain_lists,
+            )
+        log.info(
+            "Клиент AmneziaWG роутера %s: переключение %s → %s, конфиг=%s, маршруты=%s",
+            router_id,
+            current_slot,
+            target_slot,
+            config_ok,
+            routes_ok,
+        )
+        self._json(
+            200,
+            {
+                "ok": result_item["ok"],
+                "results": [result_item],
+                "profile": public,
+                "active_config": normalize_amnezia_config_slot(
+                    profile.get("active_config") if profile else target_slot,
+                    target_slot,
+                ),
             },
         )
 
@@ -4410,15 +4708,20 @@ class Handler(BaseHTTPRequestHandler):
             profile = store["routers"].get(router_id)
             if profile is None:
                 profile = new_amnezia_client_profile()
-            conf_path = amnezia_client_conf_path(router_id)
+            profile_snapshot = copy.deepcopy(profile)
+            active_slot = normalize_amnezia_config_slot(
+                profile_snapshot.get("active_config"), "primary"
+            )
+            config_snapshot = amnezia_profile_config(profile_snapshot, active_slot)
+            conf_path = amnezia_client_conf_path(router_id, active_slot)
             if enabled and not conf_path.is_file():
+                slot_label = "резервный" if active_slot == "backup" else "основной"
                 raise ApiError(
                     400,
-                    "Сначала выберите конфиг пира из вкладки «Серверы AmneziaWG 3.1»",
+                    f"Сначала выберите {slot_label} конфиг пира из вкладки «Серверы AmneziaWG 3.1»",
                 )
-            profile_snapshot = dict(profile)
             domain_lists = load_domain_lists()["lists"]
-        conn_name = amnezia_client_connection_name(profile_snapshot)
+        conn_name = amnezia_client_connection_name(profile_snapshot, active_slot)
         result_item = {
             "router_id": router["id"],
             "router_name": router.get("name") or router["ip"],
@@ -4432,10 +4735,10 @@ class Handler(BaseHTTPRequestHandler):
                     interface_id, output = apply_amnezia_to_router(
                         router,
                         {
-                            "id": profile_snapshot.get("remote_server_id") or router_id,
+                            "id": config_snapshot.get("remote_server_id") or router_id,
                             "name": conn_name,
                         },
-                        profile_snapshot,
+                        config_snapshot,
                         conf_path=conf_path,
                         connection_name=conn_name,
                     )
@@ -4447,9 +4750,10 @@ class Handler(BaseHTTPRequestHandler):
                         if profile2 is None:
                             profile2 = profile_snapshot
                             store2["routers"][router_id] = profile2
-                        profile2["interface_id"] = interface_id
-                        profile2["applied_at"] = now_iso()
-                        profile2["applied_config_uploaded_at"] = profile2.get(
+                        config2 = amnezia_profile_config(profile2, active_slot)
+                        config2["interface_id"] = interface_id
+                        config2["applied_at"] = now_iso()
+                        config2["applied_config_uploaded_at"] = config2.get(
                             "uploaded_at", ""
                         )
                         profile2["enabled"] = True
@@ -4459,7 +4763,7 @@ class Handler(BaseHTTPRequestHandler):
                     output = deactivate_amnezia_on_router(
                         router,
                         {"name": conn_name},
-                        profile_snapshot,
+                        config_snapshot,
                         connection_name=conn_name,
                     )
                     result_item["ok"] = True
@@ -4480,9 +4784,10 @@ class Handler(BaseHTTPRequestHandler):
                 router, profile or profile_snapshot, domain_lists
             )
         log.info(
-            "Клиент AmneziaWG роутера %s: enabled=%s, успешно=%s",
+            "Клиент AmneziaWG роутера %s: enabled=%s (%s), успешно=%s",
             router_id,
             enabled,
+            active_slot,
             result_item["ok"],
         )
         self._json(
@@ -4501,11 +4806,15 @@ class Handler(BaseHTTPRequestHandler):
         with STATE_LOCK:
             store = load_amnezia_clients()
             profile = store["routers"].get(router_id)
-            conf_path = amnezia_client_conf_path(router_id)
-            profile_snapshot = dict(profile) if profile else None
+            conf_paths = amnezia_client_all_conf_paths(router_id)
+            profile_snapshot = copy.deepcopy(profile) if profile else None
         results = []
         if profile_snapshot is not None:
-            conn_name = amnezia_client_connection_name(profile_snapshot)
+            active_slot = normalize_amnezia_config_slot(
+                profile_snapshot.get("active_config"), "primary"
+            )
+            config_snapshot = amnezia_profile_config(profile_snapshot, active_slot)
+            conn_name = amnezia_client_connection_name(profile_snapshot, active_slot)
             result_item = {
                 "router_id": router["id"],
                 "router_name": router.get("name") or router["ip"],
@@ -4518,7 +4827,7 @@ class Handler(BaseHTTPRequestHandler):
                     result_item["output"] = disable_amnezia_on_router(
                         router,
                         {"name": conn_name},
-                        profile_snapshot,
+                        config_snapshot,
                         connection_name=conn_name,
                     )
                     result_item["ok"] = True
@@ -4539,8 +4848,9 @@ class Handler(BaseHTTPRequestHandler):
             store = load_amnezia_clients()
             store["routers"].pop(router_id, None)
             save_amnezia_clients(store)
-        if conf_path.exists():
-            conf_path.unlink()
+        for conf_path in conf_paths:
+            if conf_path.exists():
+                conf_path.unlink()
         log.info("Удалено подключение AmneziaWG роутера %s", router_id)
         self._json(
             200,
@@ -4607,10 +4917,14 @@ class Handler(BaseHTTPRequestHandler):
                 profile["updated"] = now_iso()
                 save_amnezia_clients(store)
             selected_lists = amnezia_selected_domain_lists(domain_lists, profile)
-            profile_snapshot = dict(profile)
-        conn_name = amnezia_client_connection_name(profile_snapshot)
+            profile_snapshot = copy.deepcopy(profile)
+        active_slot = normalize_amnezia_config_slot(
+            profile_snapshot.get("active_config"), "primary"
+        )
+        config_snapshot = amnezia_profile_config(profile_snapshot, active_slot)
+        conn_name = amnezia_client_connection_name(profile_snapshot, active_slot)
         server_snapshot = {
-            "id": profile_snapshot.get("remote_server_id") or router_id,
+            "id": config_snapshot.get("remote_server_id") or router_id,
             "name": conn_name,
         }
         result_item = {
@@ -4626,7 +4940,7 @@ class Handler(BaseHTTPRequestHandler):
                 applied_interface_id, output = apply_domain_routes_to_router(
                     router,
                     server_snapshot,
-                    profile_snapshot,
+                    config_snapshot,
                     selected_lists,
                     connection_name=conn_name,
                 )
@@ -4643,7 +4957,8 @@ class Handler(BaseHTTPRequestHandler):
             store = load_amnezia_clients()
             profile = store["routers"].get(router_id)
             if profile is not None and result_item["ok"]:
-                profile["interface_id"] = applied_interface_id
+                config = amnezia_profile_config(profile, active_slot)
+                config["interface_id"] = applied_interface_id
                 profile["domain_routes_applied_at"] = now_iso()
                 profile["domain_routes_applied_signature"] = domain_routes_signature(
                     applied_interface_id, selected_lists

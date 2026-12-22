@@ -6,7 +6,12 @@ const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 const state = {
   routers: [],
   wgServers: {},
-  amneziaServers: [],
+  amneziaClients: [],
+  amneziaPeerOptions: [],
+  amneziaPeerServers: [],
+  amneziaPeerOptionsErrors: [],
+  amneziaPeerOptionsLoaded: false,
+  amneziaPeerOptionsAutoRefreshed: false,
   awgServers: [],
   awgServerStates: {},
   groups: [],
@@ -19,13 +24,11 @@ const state = {
   editingGroupId: null,
   wgGeneratorOpen: false,
   currentWgServer: null,
-  amneziaSubtabs: {},
   openDomainLists: new Set(),
 };
 
 let busy = false;
 let qrData = null;
-let amneziaTextTarget = null;
 
 async function api(path, options = {}) {
   const opts = { ...options, headers: { ...(options.headers || {}) } };
@@ -73,7 +76,7 @@ function setBusy(value) {
 
 function applyBusyState() {
   $$('button').forEach((btn) => {
-    if (btn.id === 'qr-close' || btn.id === 'amnezia-text-close') return;
+    if (btn.id === 'qr-close') return;
     btn.disabled = busy;
   });
 }
@@ -161,6 +164,9 @@ function switchTab(tabName) {
   $$('.tab-panel').forEach((panel) => {
     panel.classList.toggle('hidden', panel.id !== `tab-${tabName}`);
   });
+  if (tabName === 'amnezia') {
+    ensureAmneziaPeerOptions();
+  }
 }
 
 //------------------------------------Роутеры------------------------------------
@@ -679,72 +685,333 @@ function renderDomainLists() {
 
 //------------------------------------AmneziaWG 3.1------------------------------------
 
-function renderAmneziaCreateRouters() {
-  const container = $('#amnezia-create-routers');
-  preserveCheckboxSelection('amnezia-create-routers', (selected) => {
-    renderRouterChecks(container, selected);
-  });
-  $('#amnezia-no-routers').classList.toggle('hidden', state.routers.length > 0);
+function amneziaClientProfile(routerId) {
+  return state.amneziaClients.find((item) => item.router_id === routerId) || null;
 }
 
-function renderAmneziaDomainListsPanel(server, container) {
-  container.innerHTML = '';
-  const hint = document.createElement('p');
-  hint.className = 'hint';
-  hint.textContent =
-    'Списки доменов редактируются и добавляются во вкладке «Списки доменов». ' +
-    'Здесь для каждого роутера отметьте галочками списки, DNS-маршруты которых нужно ' +
-    'применить через интерфейс AmneziaWG. Выбор сохраняется локально, а на роутер ' +
-    'маршруты отправляются только по кнопке «Применить маршруты».';
-  container.appendChild(hint);
+function setAmneziaClientProfile(profile) {
+  if (!profile) return;
+  const idx = state.amneziaClients.findIndex((item) => item.router_id === profile.router_id);
+  if (idx >= 0) state.amneziaClients[idx] = profile;
+  else state.amneziaClients.push(profile);
+}
 
-  if (state.domainLists.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    empty.textContent = 'Списки доменов не загружены. Добавьте или восстановите их во вкладке «Списки доменов».';
-    container.appendChild(empty);
+function amneziaPeerKey(option) {
+  return `${option.server_id}::${option.client_name}`;
+}
+
+function findAmneziaSelectedPeer(profile) {
+  if (!profile) return null;
+  if (profile.remote_server_id && profile.client_name) {
+    const byId = state.amneziaPeerOptions.find(
+      (item) => item.server_id === profile.remote_server_id && item.client_name === profile.client_name,
+    );
+    if (byId) return byId;
   }
-
-  if (!server.routers || server.routers.length === 0) {
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    empty.textContent = 'Сначала назначьте роутеры этому серверу AmneziaWG.';
-    container.appendChild(empty);
-    return;
+  if (profile.remote_server_name && profile.client_name) {
+    return state.amneziaPeerOptions.find(
+      (item) => item.server_name === profile.remote_server_name && item.client_name === profile.client_name,
+    ) || null;
   }
+  return null;
+}
 
-  for (const assignment of server.routers) {
-    const excluded = new Set(assignment.excluded_domain_lists || []);
-    const block = document.createElement('div');
-    block.className = 'domain-route-block';
+function renderAmneziaPeersMeta() {
+  const meta = $('#amnezia-peers-meta');
+  if (!meta) return;
+  if (state.amneziaPeerOptions.length > 0) {
+    const times = state.amneziaPeerServers
+      .map((item) => item.clients_cached_at)
+      .filter(Boolean)
+      .sort();
+    const latest = times.length ? formatDate(times[times.length - 1]) : '';
+    meta.textContent = `Доступно конфигов пиров: ${state.amneziaPeerOptions.length}${latest ? ` · кэш от ${latest}` : ''}${(state.amneziaPeerOptionsErrors || []).length ? ` · ошибок обновления: ${state.amneziaPeerOptionsErrors.length}` : ''}`;
+  } else if (state.awgServers.length === 0) {
+    meta.textContent = 'Сначала добавьте VPN-сервер во вкладке «Сервер AmneziaWG 3.1».';
+  } else {
+    meta.textContent = 'Список пиров ещё не загружен. Нажмите «Обновить список пиров».';
+  }
+}
 
-    const head = document.createElement('div');
-    head.className = 'section-head';
-    const headText = document.createElement('div');
-    const title = document.createElement('h3');
-    title.textContent = routerName(assignment.router_id);
-    headText.appendChild(title);
-    const meta = document.createElement('p');
-    meta.className = 'hint';
-    const ifaceText = assignment.interface_id
-      ? `интерфейс ${assignment.interface_id}`
-      : 'интерфейс ещё не применён';
-    const appliedText = assignment.domain_routes_applied_at
-      ? ` · маршруты применены: ${formatDate(assignment.domain_routes_applied_at)}`
-      : ' · маршруты ещё не применялись';
-    meta.textContent = `${ifaceText}${appliedText}`;
-    headText.appendChild(meta);
-    head.appendChild(headText);
+async function loadAmneziaPeerOptions(refresh = false) {
+  const data = refresh
+    ? await api('/api/amnezia/peer-options/refresh', { method: 'POST' })
+    : await api('/api/amnezia/peer-options');
+  state.amneziaPeerOptions = data.options || [];
+  state.amneziaPeerServers = data.servers || [];
+  state.amneziaPeerOptionsErrors = data.errors || [];
+  state.amneziaPeerOptionsLoaded = true;
+  renderAmneziaClients();
+  if (refresh && state.amneziaPeerOptionsErrors.length > 0) {
+    renderResult(state.amneziaPeerOptionsErrors.map((err) => ({
+      router_name: `VPN-сервер «${err.server_name || err.server_id}»`,
+      ok: false,
+      output: err.error,
+    })));
+  }
+}
 
+async function ensureAmneziaPeerOptions() {
+  try {
+    await loadAmneziaPeerOptions(false);
+    if (
+      state.amneziaPeerOptions.length === 0
+      && state.awgServers.length > 0
+      && !state.amneziaPeerOptionsAutoRefreshed
+    ) {
+      state.amneziaPeerOptionsAutoRefreshed = true;
+      await loadAmneziaPeerOptions(true);
+    }
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+function renderAmneziaClients() {
+  renderAmneziaPeersMeta();
+  const list = $('#amnezia-clients-list');
+  if (!list) return;
+  list.innerHTML = '';
+  $('#amnezia-no-routers').classList.toggle('hidden', state.routers.length > 0);
+  if (state.routers.length === 0) return;
+
+  for (const router of state.routers) {
+    const profile = amneziaClientProfile(router.id) || {
+      router_id: router.id,
+      router_name: router.name,
+      router_ip: router.ip,
+      enabled: false,
+      remote_server_id: '',
+      remote_server_name: '',
+      client_name: '',
+      connection_name: '',
+      config_uploaded: false,
+      config_filename: '',
+      uploaded_at: '',
+      interface_id: '',
+      applied_at: '',
+      excluded_domain_lists: [],
+      domain_list_overrides: {},
+      domain_routes_applied_at: '',
+      domain_routes_dirty: false,
+    };
+    const card = document.createElement('section');
+    card.className = 'card amnezia-card';
+
+    const header = document.createElement('div');
+    header.className = 'section-head';
+    const titleWrap = document.createElement('div');
+    const connectionText = profile.connection_name
+      ? ` · подключение: <strong>${escapeHtml(profile.connection_name)}</strong>`
+      : '';
+    titleWrap.innerHTML = `<h2>${escapeHtml(router.name)}</h2><p class="hint"><code>${escapeHtml(router.ip)}</code>${connectionText}</p>`;
+    header.appendChild(titleWrap);
+
+    const headerRight = document.createElement('div');
+    headerRight.className = 'toggle-wrap';
     const badge = document.createElement('span');
-    badge.className = `badge ${assignment.domain_routes_dirty ? 'warn' : 'ok'}`;
-    badge.textContent = assignment.domain_routes_dirty ? 'Не применено' : 'Применено';
-    head.appendChild(badge);
-    block.appendChild(head);
+    badge.className = `badge ${profile.enabled ? 'ok' : ''}`;
+    badge.textContent = profile.enabled ? 'Включён' : 'Выключен';
+    headerRight.appendChild(badge);
 
-    if (state.domainLists.length > 0) {
-      const grid = document.createElement('div');
-      grid.className = 'checkbox-grid';
+    const toggleLabel = document.createElement('label');
+    toggleLabel.className = 'switch';
+    toggleLabel.title = profile.enabled
+      ? 'Деактивировать подключение на роутере'
+      : 'Активировать подключение на роутере';
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.checked = Boolean(profile.enabled);
+    toggle.disabled = !profile.config_uploaded && !profile.enabled;
+    toggle.addEventListener('change', async () => {
+      const next = toggle.checked;
+      const actionText = next ? 'включить' : 'деактивировать';
+      if (!confirm(`${actionText[0].toUpperCase()}${actionText.slice(1)} подключение AmneziaWG на роутере ${router.name} (${router.ip})?`)) {
+        toggle.checked = !next;
+        return;
+      }
+      try {
+        setBusy(true);
+        const data = await api(`/api/amnezia/clients/${encodeURIComponent(router.id)}/toggle`, {
+          method: 'POST',
+          body: { enabled: next },
+        });
+        if (data.profile) setAmneziaClientProfile(data.profile);
+        renderAmneziaClients();
+        renderResult(data.results || []);
+      } catch (err) {
+        toggle.checked = !next;
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+    const slider = document.createElement('span');
+    slider.className = 'slider';
+    toggleLabel.appendChild(toggle);
+    toggleLabel.appendChild(slider);
+    headerRight.appendChild(toggleLabel);
+    header.appendChild(headerRight);
+    card.appendChild(header);
+
+    // Выбор конфига пира
+    const configBlock = document.createElement('div');
+    configBlock.className = 'domain-route-block';
+    const configTitle = document.createElement('h3');
+    configTitle.textContent = 'Конфиг пира';
+    configBlock.appendChild(configTitle);
+
+    const selectRow = document.createElement('div');
+    selectRow.className = 'inline-form';
+    const selectLabel = document.createElement('label');
+    selectLabel.textContent = 'Сервер AmneziaWG 3.1 → клиент (пир)';
+    const select = document.createElement('select');
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = state.awgServers.length === 0
+      ? '— сначала добавьте сервер AmneziaWG 3.1 —'
+      : (state.amneziaPeerOptions.length === 0
+        ? '— список пиров не загружен —'
+        : '— выберите конфиг пира —');
+    select.appendChild(placeholder);
+    for (const serverInfo of state.amneziaPeerServers) {
+      if (!serverInfo.clients || serverInfo.clients.length === 0) continue;
+      const group = document.createElement('optgroup');
+      group.label = serverInfo.name;
+      for (const option of serverInfo.clients) {
+        const opt = document.createElement('option');
+        opt.value = amneziaPeerKey(option);
+        const parts = [option.client_name];
+        if (option.ip) parts.push(option.ip);
+        if (option.status) parts.push(option.status);
+        opt.textContent = parts.join(' · ');
+        group.appendChild(opt);
+      }
+      select.appendChild(group);
+    }
+    const selectedOption = findAmneziaSelectedPeer(profile);
+    if (selectedOption) {
+      select.value = amneziaPeerKey(selectedOption);
+    } else if (profile.remote_server_name || profile.client_name) {
+      const legacy = document.createElement('option');
+      legacy.value = '__current__';
+      legacy.textContent = `${profile.remote_server_name || 'сервер'} / ${profile.client_name || profile.config_filename || 'конфиг'} (текущий)`;
+      select.appendChild(legacy);
+      select.value = '__current__';
+    }
+    selectLabel.appendChild(select);
+    selectRow.appendChild(selectLabel);
+
+    const applyConfigBtn = document.createElement('button');
+    applyConfigBtn.type = 'button';
+    applyConfigBtn.className = 'primary-action';
+    applyConfigBtn.textContent = 'Выбрать конфиг и применить';
+    applyConfigBtn.disabled = state.amneziaPeerOptions.length === 0;
+    applyConfigBtn.addEventListener('click', async () => {
+      const value = select.value;
+      if (!value || value === '__current__') {
+        showError('Выберите конфиг пира из списка');
+        return;
+      }
+      const sep = value.indexOf('::');
+      const serverId = value.slice(0, sep);
+      const clientName = value.slice(sep + 2);
+      try {
+        setBusy(true);
+        const data = await api(`/api/amnezia/clients/${encodeURIComponent(router.id)}/peer`, {
+          method: 'POST',
+          body: { server_id: serverId, client_name: clientName },
+        });
+        if (data.profile) setAmneziaClientProfile(data.profile);
+        renderAmneziaClients();
+        if (Array.isArray(data.results) && data.results.length > 0) {
+          renderResult(data.results);
+        } else {
+          renderResult([{
+            router_name: `Роутер ${router.name}`,
+            ok: true,
+            output: `Выбран конфиг пира ${clientName} (${profile.remote_server_name || serverId}).`,
+          }]);
+        }
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        setBusy(false);
+      }
+    });
+    selectRow.appendChild(applyConfigBtn);
+    if (profile.config_uploaded || profile.remote_server_name) {
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'danger small';
+      removeBtn.textContent = 'Убрать подключение';
+      removeBtn.addEventListener('click', async () => {
+        if (!confirm(`Удалить подключение AmneziaWG с роутера ${router.name} (${router.ip}) и его интерфейс на роутере?`)) return;
+        try {
+          setBusy(true);
+          const data = await api(`/api/amnezia/clients/${encodeURIComponent(router.id)}`, { method: 'DELETE' });
+          await refresh();
+          if (Array.isArray(data.results) && data.results.length > 0) renderResult(data.results);
+          else renderResult([{ router_name: `Роутер ${router.name}`, ok: true, output: 'Подключение удалено.' }]);
+        } catch (err) {
+          showError(err.message);
+        } finally {
+          setBusy(false);
+        }
+      });
+      selectRow.appendChild(removeBtn);
+    }
+    configBlock.appendChild(selectRow);
+
+    const configInfo = document.createElement('p');
+    configInfo.className = 'hint';
+    if (profile.config_uploaded) {
+      const applied = profile.config_dirty
+        ? ' · требует применения при включении'
+        : (profile.applied_at ? ` · применён: ${formatDate(profile.applied_at)}` : '');
+      const iface = profile.interface_id ? ` · интерфейс <code>${escapeHtml(profile.interface_id)}</code>` : '';
+      configInfo.innerHTML = `Выбран: <strong>${escapeHtml(profile.remote_server_name || '—')} / ${escapeHtml(profile.client_name || '—')}</strong> · файл <code>${escapeHtml(profile.config_filename || 'config.conf')}</code> · загружен: ${escapeHtml(formatDate(profile.uploaded_at))}${iface}${applied}`;
+    } else {
+      configInfo.textContent = 'Конфиг пира ещё не выбран.';
+    }
+    configBlock.appendChild(configInfo);
+    card.appendChild(configBlock);
+
+    // Списки доменов для роутера
+    const domainBlock = document.createElement('div');
+    domainBlock.className = 'domain-route-block';
+    const domainHead = document.createElement('div');
+    domainHead.className = 'section-head';
+    const domainHeadText = document.createElement('div');
+    const domainTitle = document.createElement('h3');
+    domainTitle.textContent = 'Списки доменов для этого роутера';
+    domainHeadText.appendChild(domainTitle);
+    const domainMeta = document.createElement('p');
+    domainMeta.className = 'hint';
+    const appliedText = profile.domain_routes_applied_at
+      ? ` · маршруты применены: ${formatDate(profile.domain_routes_applied_at)}`
+      : ' · маршруты ещё не применялись';
+    domainMeta.textContent = `DNS-маршруты через интерфейс AmneziaWG${profile.interface_id ? ` (${profile.interface_id})` : ''}${appliedText}`;
+    domainHeadText.appendChild(domainMeta);
+    domainHead.appendChild(domainHeadText);
+    const domainBadge = document.createElement('span');
+    domainBadge.className = `badge ${profile.domain_routes_dirty ? 'warn' : (profile.domain_routes_applied_at ? 'ok' : '')}`;
+    domainBadge.textContent = profile.domain_routes_dirty
+      ? 'Не применено'
+      : (profile.domain_routes_applied_at ? 'Применено' : 'Не применено');
+    domainHead.appendChild(domainBadge);
+    domainBlock.appendChild(domainHead);
+
+    const excluded = new Set(profile.excluded_domain_lists || []);
+    let domainGrid = null;
+    if (state.domainLists.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'empty';
+      empty.textContent = 'Списки доменов не загружены. Добавьте или восстановите их во вкладке «Списки доменов».';
+      domainBlock.appendChild(empty);
+    } else {
+      domainGrid = document.createElement('div');
+      domainGrid.className = 'checkbox-grid';
       for (const list of state.domainLists) {
         const label = document.createElement('label');
         label.className = 'checkbox-label';
@@ -753,20 +1020,20 @@ function renderAmneziaDomainListsPanel(server, container) {
         input.value = list.id;
         input.checked = !excluded.has(list.id);
         input.addEventListener('change', async () => {
-          const selectedIds = Array.from(grid.querySelectorAll('input[type="checkbox"]:checked'))
-            .map((item) => item.value);
+          const selectedIds = Array.from(
+            domainGrid.querySelectorAll('input[type="checkbox"]:checked'),
+          ).map((item) => item.value);
           try {
             setBusy(true);
             const data = await api(
-              `/api/amnezia/servers/${encodeURIComponent(server.id)}/routers/${encodeURIComponent(assignment.router_id)}/domain-lists`,
+              `/api/amnezia/clients/${encodeURIComponent(router.id)}/domain-lists`,
               { method: 'POST', body: { list_ids: selectedIds } },
             );
-            const idx = state.amneziaServers.findIndex((item) => item.id === server.id);
-            if (idx >= 0 && data.server) state.amneziaServers[idx] = data.server;
-            renderAmnezia();
+            if (data.profile) setAmneziaClientProfile(data.profile);
+            renderAmneziaClients();
           } catch (err) {
             showError(err.message);
-            renderAmnezia();
+            renderAmneziaClients();
           } finally {
             setBusy(false);
           }
@@ -778,349 +1045,42 @@ function renderAmneziaDomainListsPanel(server, container) {
         label.appendChild(document.createTextNode(
           `${list.name}${desc} — записей: ${Number(list.count) || (list.domains || []).length}`,
         ));
-        grid.appendChild(label);
+        domainGrid.appendChild(label);
       }
-      block.appendChild(grid);
+      domainBlock.appendChild(domainGrid);
     }
 
-    const actions = document.createElement('div');
-    actions.className = 'actions-row';
-    const applyBtn = document.createElement('button');
-    applyBtn.type = 'button';
-    applyBtn.className = 'primary-action';
-    applyBtn.textContent = 'Применить маршруты';
-    applyBtn.addEventListener('click', async () => {
-      const selectedIds = Array.from(block.querySelectorAll('input[type="checkbox"]:checked'))
-        .map((item) => item.value);
-      if (!confirm(
-        `Применить DNS-маршруты по выбранным спискам доменов на роутере ${routerName(assignment.router_id)} ` +
-        `через интерфейс AmneziaWG сервера «${server.name}»?`,
-      )) return;
+    const domainActions = document.createElement('div');
+    domainActions.className = 'actions-row';
+    const applyRoutesBtn = document.createElement('button');
+    applyRoutesBtn.type = 'button';
+    applyRoutesBtn.className = 'primary-action';
+    applyRoutesBtn.textContent = 'Применить маршруты';
+    applyRoutesBtn.addEventListener('click', async () => {
+      const selectedIds = domainGrid
+        ? Array.from(domainGrid.querySelectorAll('input[type="checkbox"]:checked')).map((item) => item.value)
+        : [];
+      if (!confirm(`Применить DNS-маршруты по выбранным спискам доменов на роутере ${router.name} (${router.ip}) через интерфейс AmneziaWG?`)) return;
       try {
         setBusy(true);
         const data = await api(
-          `/api/amnezia/servers/${encodeURIComponent(server.id)}/routers/${encodeURIComponent(assignment.router_id)}/domain-routes`,
+          `/api/amnezia/clients/${encodeURIComponent(router.id)}/domain-routes`,
           { method: 'POST', body: { list_ids: selectedIds } },
         );
+        if (data.profile) setAmneziaClientProfile(data.profile);
+        renderAmneziaClients();
         renderResult(data.results || []);
-        await refresh();
       } catch (err) {
         showError(err.message);
       } finally {
         setBusy(false);
       }
     });
-    actions.appendChild(applyBtn);
-    block.appendChild(actions);
-    container.appendChild(block);
-  }
-}
+    domainActions.appendChild(applyRoutesBtn);
+    domainBlock.appendChild(domainActions);
+    card.appendChild(domainBlock);
 
-function renderAmnezia() {
-  renderAmneziaCreateRouters();
-  const list = $('#amnezia-list');
-  list.innerHTML = '';
-  if (state.amneziaServers.length === 0) {
-    const p = document.createElement('section');
-    p.className = 'card';
-    p.innerHTML = '<p class="empty">Серверы AmneziaWG 3.1 ещё не добавлены.</p>';
-    list.appendChild(p);
-    return;
-  }
-
-  for (const server of state.amneziaServers) {
-    const card = document.createElement('section');
-    card.className = 'card amnezia-card';
-    const header = document.createElement('div');
-    header.className = 'section-head';
-    header.innerHTML = `
-      <div>
-        <h2>${escapeHtml(server.name)}</h2>
-        <p class="hint">Имя подключения и имя пира на роутерах: <strong>${escapeHtml(server.name)}</strong></p>
-      </div>`;
-    const headerRight = document.createElement('div');
-    headerRight.className = 'toggle-wrap';
-
-    const badge = document.createElement('span');
-    badge.className = `badge ${server.enabled ? 'ok' : ''}`;
-    badge.textContent = server.enabled ? 'Включён' : 'Выключен';
-    headerRight.appendChild(badge);
-
-    const toggleLabel = document.createElement('label');
-    toggleLabel.className = 'switch';
-    toggleLabel.title = server.enabled ? 'Деактивировать подключение на роутерах' : 'Активировать подключение на роутерах';
-    const toggle = document.createElement('input');
-    toggle.type = 'checkbox';
-    toggle.checked = server.enabled;
-    toggle.addEventListener('change', async () => {
-      const next = toggle.checked;
-      const actionText = next ? 'включить' : 'деактивировать';
-      if (!confirm(`Вы точно хотите ${actionText} подключение AmneziaWG «${server.name}» на назначенных роутерах?`)) {
-        toggle.checked = !next;
-        return;
-      }
-      try {
-        setBusy(true);
-        const data = await api(`/api/amnezia/servers/${encodeURIComponent(server.id)}/toggle`, {
-          method: 'POST',
-          body: { enabled: next },
-        });
-        renderResult(data.results || []);
-        await refresh();
-      } catch (err) {
-        showError(err.message);
-        toggle.checked = !next;
-      } finally {
-        setBusy(false);
-      }
-    });
-    const slider = document.createElement('span');
-    slider.className = 'slider';
-    toggleLabel.appendChild(toggle);
-    toggleLabel.appendChild(slider);
-    headerRight.appendChild(toggleLabel);
-
-    const delServerBtn = document.createElement('button');
-    delServerBtn.type = 'button';
-    delServerBtn.className = 'danger small';
-    delServerBtn.textContent = 'Удалить сервер';
-    delServerBtn.addEventListener('click', async () => {
-      if (!confirm(`Удалить сервер AmneziaWG «${server.name}» и его конфиги?`)) return;
-      try {
-        setBusy(true);
-        const data = await api(`/api/amnezia/servers/${encodeURIComponent(server.id)}`, { method: 'DELETE' });
-        renderResult(data.results || []);
-        await refresh();
-      } catch (err) {
-        showError(err.message);
-      } finally {
-        setBusy(false);
-      }
-    });
-    headerRight.appendChild(delServerBtn);
-    header.appendChild(headerRight);
-    card.appendChild(header);
-
-    const activeSubtab = state.amneziaSubtabs[server.id] || 'settings';
-    const subtabs = document.createElement('div');
-    subtabs.className = 'subtabs';
-    for (const [key, label] of [['settings', 'Настройки'], ['domain-lists', 'Списки доменов']]) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `subtab-button${activeSubtab === key ? ' active' : ''}`;
-      btn.textContent = label;
-      btn.addEventListener('click', () => {
-        state.amneziaSubtabs[server.id] = key;
-        renderAmnezia();
-      });
-      subtabs.appendChild(btn);
-    }
-    card.appendChild(subtabs);
-
-    const settingsPanel = document.createElement('div');
-    settingsPanel.className = `subtab-panel${activeSubtab === 'settings' ? '' : ' hidden'}`;
-    const domainsPanel = document.createElement('div');
-    domainsPanel.className = `subtab-panel${activeSubtab === 'domain-lists' ? '' : ' hidden'}`;
-
-    const assignedIds = (server.routers || []).map((r) => r.router_id);
-    const tableWrap = document.createElement('div');
-    tableWrap.className = 'table-wrap';
-    const table = document.createElement('table');
-    table.innerHTML = `
-      <thead>
-        <tr><th>Роутер</th><th>Файл конфигурации</th><th>Загрузить .conf</th><th>Интерфейс</th><th></th></tr>
-      </thead>
-      <tbody></tbody>`;
-    const tbody = table.querySelector('tbody');
-
-    if ((server.routers || []).length === 0) {
-      const tr = document.createElement('tr');
-      tr.innerHTML = '<td colspan="5"><span class="empty">Роутеры не назначены.</span></td>';
-      tbody.appendChild(tr);
-    }
-
-    for (const assignment of server.routers || []) {
-      const tr = document.createElement('tr');
-      tr.dataset.routerId = assignment.router_id;
-      tr.innerHTML = `
-        <td>${escapeHtml(routerName(assignment.router_id))}</td>
-        <td>${assignment.config_uploaded
-          ? `<strong>${escapeHtml(assignment.config_filename || 'загружен')}</strong><br><span class="hint">${escapeHtml(formatDate(assignment.uploaded_at))}</span>`
-          : '<span class="badge warn">не загружен</span>'}</td>
-        <td><input type="file" accept=".conf,text/plain"></td>
-        <td>${assignment.interface_id
-          ? `<code>${escapeHtml(assignment.interface_id)}</code><br><span class="hint">${escapeHtml(formatDate(assignment.applied_at))}${server.enabled ? '' : ' · деактивирован'}</span>`
-          : '—'}</td>
-        <td class="actions"></td>`;
-
-      const pasteBtn = document.createElement('button');
-      pasteBtn.type = 'button';
-      pasteBtn.className = 'secondary small';
-      pasteBtn.textContent = 'Вставить текст';
-      pasteBtn.addEventListener('click', () => {
-        openAmneziaTextModal(server, assignment);
-      });
-
-      const uploadBtn = document.createElement('button');
-      uploadBtn.type = 'button';
-      uploadBtn.className = 'secondary small';
-      uploadBtn.textContent = 'Загрузить';
-      uploadBtn.addEventListener('click', async () => {
-        const fileInput = tr.querySelector('input[type="file"]');
-        const file = fileInput.files && fileInput.files[0];
-        if (!file) {
-          showError('Выберите файл конфигурации AmneziaWG (.conf)');
-          return;
-        }
-        try {
-          setBusy(true);
-          const content = await file.text();
-          const data = await api(
-            `/api/amnezia/servers/${encodeURIComponent(server.id)}/routers/${encodeURIComponent(assignment.router_id)}/config`,
-            { method: 'POST', body: { content, filename: file.name } },
-          );
-          if (data.results && data.results.length > 0) {
-            renderResult(data.results);
-          } else {
-            renderResult([{
-              router_name: `Сервер ${server.name}`,
-              ok: true,
-              output: `Конфиг ${file.name} загружен для роутера ${routerName(assignment.router_id)}.`,
-            }]);
-          }
-          await refresh();
-        } catch (err) {
-          showError(err.message);
-        } finally {
-          setBusy(false);
-        }
-      });
-      const removeRouterBtn = document.createElement('button');
-      removeRouterBtn.type = 'button';
-      removeRouterBtn.className = 'danger small';
-      removeRouterBtn.textContent = 'Убрать';
-      removeRouterBtn.addEventListener('click', async () => {
-        if (!confirm(`Убрать роутер ${routerName(assignment.router_id)} из сервера «${server.name}»?`)) return;
-        try {
-          setBusy(true);
-          const data = await api(
-            `/api/amnezia/servers/${encodeURIComponent(server.id)}/routers/${encodeURIComponent(assignment.router_id)}`,
-            { method: 'DELETE' },
-          );
-          if (data.results && data.results.length > 0) renderResult(data.results);
-          await refresh();
-        } catch (err) {
-          showError(err.message);
-        } finally {
-          setBusy(false);
-        }
-      });
-      const actions = tr.querySelector('.actions');
-      actions.appendChild(uploadBtn);
-      actions.appendChild(document.createTextNode(' '));
-      actions.appendChild(pasteBtn);
-      actions.appendChild(document.createTextNode(' '));
-      actions.appendChild(removeRouterBtn);
-      tbody.appendChild(tr);
-    }
-
-    tableWrap.appendChild(table);
-    settingsPanel.appendChild(tableWrap);
-
-    const addRow = document.createElement('div');
-    addRow.className = 'grid-form add-router-row';
-    const select = document.createElement('select');
-    const available = state.routers.filter((r) => !assignedIds.includes(r.id));
-    for (const r of available) {
-      const opt = document.createElement('option');
-      opt.value = r.id;
-      opt.textContent = `${r.name} (${r.ip})`;
-      select.appendChild(opt);
-    }
-    if (available.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = '— все роутеры уже назначены —';
-      select.appendChild(opt);
-    }
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'secondary';
-    addBtn.textContent = 'Добавить роутер';
-    addBtn.disabled = available.length === 0;
-    addBtn.addEventListener('click', async () => {
-      if (!select.value) return;
-      try {
-        setBusy(true);
-        await api(`/api/amnezia/servers/${encodeURIComponent(server.id)}/routers`, {
-          method: 'POST',
-          body: { router_id: select.value },
-        });
-        await refresh();
-      } catch (err) {
-        showError(err.message);
-      } finally {
-        setBusy(false);
-      }
-    });
-    addRow.appendChild(select);
-    addRow.appendChild(addBtn);
-    settingsPanel.appendChild(addRow);
-
-    renderAmneziaDomainListsPanel(server, domainsPanel);
-    card.appendChild(settingsPanel);
-    card.appendChild(domainsPanel);
     list.appendChild(card);
-  }
-}
-
-function openAmneziaTextModal(server, assignment) {
-  amneziaTextTarget = { server, routerId: assignment.router_id };
-  $('#amnezia-text-modal-hint').textContent =
-    `Сервер «${server.name}», роутер «${routerName(assignment.router_id)}». ` +
-    `Конфигурация будет сохранена как ${server.name}.conf.`;
-  const textarea = $('#amnezia-config-text');
-  textarea.value = '';
-  $('#amnezia-text-modal').classList.remove('hidden');
-  textarea.focus();
-}
-
-function closeAmneziaTextModal() {
-  amneziaTextTarget = null;
-  $('#amnezia-config-text').value = '';
-  $('#amnezia-text-modal').classList.add('hidden');
-}
-
-async function submitAmneziaTextConfig() {
-  if (!amneziaTextTarget) return;
-  const { server, routerId } = amneziaTextTarget;
-  const content = $('#amnezia-config-text').value;
-  if (!content.trim()) {
-    showError('Вставьте текст конфигурации AmneziaWG (.conf)');
-    return;
-  }
-  const filename = `${server.name}.conf`.slice(0, 128);
-  try {
-    setBusy(true);
-    const data = await api(
-      `/api/amnezia/servers/${encodeURIComponent(server.id)}/routers/${encodeURIComponent(routerId)}/config`,
-      { method: 'POST', body: { content, filename } },
-    );
-    closeAmneziaTextModal();
-    if (data.results && data.results.length > 0) {
-      renderResult(data.results);
-    } else {
-      renderResult([{
-        router_name: `Сервер ${server.name}`,
-        ok: true,
-        output: `Конфиг ${filename} загружен для роутера ${routerName(routerId)}.`,
-      }]);
-    }
-    await refresh();
-  } catch (err) {
-    showError(err.message);
-  } finally {
-    setBusy(false);
   }
 }
 
@@ -1181,12 +1141,16 @@ async function loadAwgServerStatus(serverId) {
   const idx = state.awgServers.findIndex((item) => item.id === serverId);
   if (idx >= 0 && data.server) state.awgServers[idx] = data.server;
   state.awgServerStates[serverId] = data.state || {};
+  state.amneziaPeerOptionsLoaded = false;
+  state.amneziaPeerOptionsAutoRefreshed = false;
   renderAwgServers();
 }
 
 async function runAwgServerAction(server, action, payload, label, reloadStatus = true) {
   try {
     setBusy(true);
+    state.amneziaPeerOptionsLoaded = false;
+    state.amneziaPeerOptionsAutoRefreshed = false;
     const options = { method: 'POST' };
     if (payload && typeof payload === 'object' && Object.keys(payload).length > 0) {
       options.body = payload;
@@ -1873,7 +1837,7 @@ async function refresh() {
   }
   state.routers = data.routers || [];
   state.wgServers = data.wg_servers || {};
-  state.amneziaServers = data.amnezia_servers || [];
+  state.amneziaClients = data.amnezia_clients || [];
   state.awgServers = data.awg_servers || [];
   state.groups = data.groups || [];
   state.domainLists = data.domain_lists || [];
@@ -1891,7 +1855,7 @@ async function refresh() {
   renderRouters();
   renderWgTab();
   renderDomainLists();
-  renderAmnezia();
+  renderAmneziaClients();
   renderAwgServers();
   renderGroups();
   applyBusyState();
@@ -2092,11 +2056,16 @@ function bindForms() {
     }
   });
 
-  // Модалка вставки текста конфигурации AmneziaWG
-  $('#amnezia-text-close').addEventListener('click', closeAmneziaTextModal);
-  $('#amnezia-text-submit').addEventListener('click', submitAmneziaTextConfig);
-  $('#amnezia-text-modal').addEventListener('click', (event) => {
-    if (event.target === $('#amnezia-text-modal')) closeAmneziaTextModal();
+  // Клиенты AmneziaWG: обновить список пиров
+  $('#amnezia-peers-refresh').addEventListener('click', async () => {
+    try {
+      setBusy(true);
+      await loadAmneziaPeerOptions(true);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
   });
 
   // QR-модалка
@@ -2106,9 +2075,7 @@ function bindForms() {
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if (!$('#amnezia-text-modal').classList.contains('hidden')) {
-      closeAmneziaTextModal();
-    } else if (!$('#qr-modal').classList.contains('hidden')) {
+    if (!$('#qr-modal').classList.contains('hidden')) {
       closeQrCode();
     }
   });
@@ -2188,33 +2155,14 @@ function bindForms() {
       event.target.reset();
       $('#awg-server-user').value = 'root';
       $('#awg-server-port').value = '22';
+      state.amneziaPeerOptionsLoaded = false;
+      state.amneziaPeerOptionsAutoRefreshed = false;
       await refresh();
       renderResult([{
         router_name: `VPN-сервер «${data.server?.name || payload.name}»`,
         ok: true,
         output: `Бэкенд установлен и проверен: ${JSON.stringify(data.probe || {}, null, 2)}`,
       }]);
-    } catch (err) {
-      showError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  });
-
-  // AmneziaWG: добавить сервер
-  $('#amnezia-create-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const routerIds = selectedChecks('amnezia-create-routers');
-    const payload = {
-      name: $('#amnezia-name').value.trim(),
-      router_ids: routerIds,
-    };
-    try {
-      setBusy(true);
-      await api('/api/amnezia/servers', { method: 'POST', body: payload });
-      event.target.reset();
-      renderRouterChecks($('#amnezia-create-routers'), []);
-      await refresh();
     } catch (err) {
       showError(err.message);
     } finally {

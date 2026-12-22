@@ -1447,7 +1447,9 @@ def _ssh_target(server):
 
 def _ssh_env(server):
     env = dict(os.environ)
-    env.setdefault("HOME", "/tmp")
+    # Контейнер работает от UID 1000 без домашнего каталога на read-only rootfs;
+    # ssh не должен пытаться писать в /root или зависеть от HOME хоста.
+    env["HOME"] = "/tmp"
     askpass_path = None
     if server.get("auth_type") == "password":
         fd, askpass_path = tempfile.mkstemp(

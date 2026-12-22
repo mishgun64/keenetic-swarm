@@ -21,9 +21,16 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
+# OpenSSH-клиент вызывает getpwuid(getuid()); если UID 1000 отсутствует в
+# /etc/passwd, ssh падает с "No user exists for uid 1000". Создаём запись для
+# UID/GID контейнера (роль keenetic/config запускает контейнер как 1000:1000).
+RUN (getent group 1000 || groupadd --gid 1000 keenetic) \
+    && (getent passwd 1000 || useradd --uid 1000 --gid 1000 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin keenetic)
+
 COPY app.py awg_agent.py index.html app.js qrcode.js style.css ./
 
 ENV PYTHONUNBUFFERED=1 \
+    HOME=/tmp \
     TZ=Europe/Moscow \
     KEENETIC_UI_BIND=0.0.0.0 \
     KEENETIC_UI_PORT=8080 \

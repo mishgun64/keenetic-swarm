@@ -727,7 +727,7 @@ function renderAmneziaPeersMeta() {
     const latest = times.length ? formatDate(times[times.length - 1]) : '';
     meta.textContent = `Доступно конфигов пиров: ${state.amneziaPeerOptions.length}${latest ? ` · кэш от ${latest}` : ''}${(state.amneziaPeerOptionsErrors || []).length ? ` · ошибок обновления: ${state.amneziaPeerOptionsErrors.length}` : ''}`;
   } else if (state.awgServers.length === 0) {
-    meta.textContent = 'Сначала добавьте VPN-сервер во вкладке «Сервер AmneziaWG 3.1».';
+    meta.textContent = 'Сначала добавьте VPN-сервер во вкладке «Серверы AmneziaWG 3.1».';
   } else {
     meta.textContent = 'Список пиров ещё не загружен. Нажмите «Обновить список пиров».';
   }
@@ -864,7 +864,7 @@ function renderAmneziaClients() {
     const selectRow = document.createElement('div');
     selectRow.className = 'inline-form';
     const selectLabel = document.createElement('label');
-    selectLabel.textContent = 'Сервер AmneziaWG 3.1 → клиент (пир)';
+    selectLabel.textContent = 'Серверы AmneziaWG 3.1 → клиент (пир)';
     const select = document.createElement('select');
     const placeholder = document.createElement('option');
     placeholder.value = '';
@@ -2134,7 +2134,7 @@ function bindForms() {
     }
   });
 
-  // Сервер AmneziaWG 3.1: добавить удалённый VPN-сервер
+  // Серверы AmneziaWG 3.1: добавить удалённый VPN-сервер
   $('#awg-server-create-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const keyValue = $('#awg-server-key').value.trim();

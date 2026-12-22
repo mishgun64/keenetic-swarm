@@ -12,7 +12,7 @@
     добавление серверов, назначение роутеров, отдельный .conf для каждого
     роутера, имя подключения и имя пира из названия сервера, переключатель
     включения/выключения подключения на назначенных роутерах;
-  * удалённые серверы AmneziaWG 3.1 (вкладка «Сервер AmneziaWG 3.1»):
+  * удалённые серверы AmneziaWG 3.1 (вкладка «Серверы AmneziaWG 3.1»):
     добавление по SSH, установка на VPN-сервер бэкенда awg_agent.py,
     получение состояния и управление через manage_amneziawg.sh, а также
     редактирование AllowedIPs пиров в /etc/amnezia/amneziawg/awg0.conf;
@@ -4280,7 +4280,7 @@ class Handler(BaseHTTPRequestHandler):
         server_id = str(data.get("server_id") or "")
         client_name = str(data.get("client_name") or "").strip()
         if not ID_RE.match(server_id):
-            raise ApiError(400, "Выберите VPN-сервер из вкладки «Сервер AmneziaWG 3.1»")
+            raise ApiError(400, "Выберите VPN-сервер из вкладки «Серверы AmneziaWG 3.1»")
         if not client_name:
             raise ApiError(400, "Выберите клиента (конфиг пира)")
         router = require_router(router_id)
@@ -4414,7 +4414,7 @@ class Handler(BaseHTTPRequestHandler):
             if enabled and not conf_path.is_file():
                 raise ApiError(
                     400,
-                    "Сначала выберите конфиг пира из вкладки «Сервер AmneziaWG 3.1»",
+                    "Сначала выберите конфиг пира из вкладки «Серверы AmneziaWG 3.1»",
                 )
             profile_snapshot = dict(profile)
             domain_lists = load_domain_lists()["lists"]
@@ -4592,7 +4592,7 @@ class Handler(BaseHTTPRequestHandler):
             if profile is None:
                 raise ApiError(
                     404,
-                    "Для роутера ещё не выбран конфиг пира из вкладки «Сервер AmneziaWG 3.1»",
+                    "Для роутера ещё не выбран конфиг пира из вкладки «Серверы AmneziaWG 3.1»",
                 )
             if raw_list_ids is not None:
                 selected_ids = normalize_selected_domain_list_ids(

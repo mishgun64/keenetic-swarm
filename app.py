@@ -101,7 +101,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_SERVERS_DIR = DATA_DIR / "wg-servers"

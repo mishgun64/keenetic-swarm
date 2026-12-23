@@ -32,6 +32,83 @@ const state = {
 let busy = false;
 let qrData = null;
 
+//------------------------------------Тема------------------------------------
+
+const THEME_STORAGE_KEY = 'ks-theme';
+const TAB_STORAGE_KEY = 'ks-active-tab';
+
+function currentTheme() {
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+}
+
+function updateThemeToggle() {
+  const btn = $('#theme-toggle');
+  if (!btn) return;
+  const dark = currentTheme() === 'dark';
+  const label = dark ? 'Включить дневную тему' : 'Включить ночную тему';
+  btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+}
+
+function applyTheme(theme, persist = false) {
+  document.documentElement.setAttribute('data-theme', theme);
+  if (persist) {
+    try { localStorage.setItem(THEME_STORAGE_KEY, theme); } catch (err) { /* localStorage недоступен */ }
+  }
+  updateThemeToggle();
+}
+
+function initTheme() {
+  updateThemeToggle();
+  const btn = $('#theme-toggle');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true);
+    });
+  }
+  // Если пользователь не выбрал тему вручную, следуем за системной.
+  if (window.matchMedia) {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (event) => {
+      let saved = null;
+      try { saved = localStorage.getItem(THEME_STORAGE_KEY); } catch (err) { /* ignore */ }
+      if (saved !== 'light' && saved !== 'dark') {
+        applyTheme(event.matches ? 'dark' : 'light');
+      }
+    };
+    if (media.addEventListener) media.addEventListener('change', onChange);
+  }
+}
+
+//------------------------------------Уведомления------------------------------------
+
+function showToast(message, type = 'ok', timeout = 6000) {
+  const container = $('#toast-container');
+  if (!container) return;
+  const toast = document.createElement('div');
+  toast.className = `toast ${type}`;
+  const text = document.createElement('span');
+  text.textContent = message;
+  toast.appendChild(text);
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close';
+  close.textContent = '\u00d7';
+  close.setAttribute('aria-label', 'Закрыть уведомление');
+  toast.appendChild(close);
+  container.appendChild(toast);
+  let removed = false;
+  const remove = () => {
+    if (removed) return;
+    removed = true;
+    toast.classList.add('hide');
+    setTimeout(() => toast.remove(), 250);
+  };
+  close.addEventListener('click', remove);
+  setTimeout(remove, timeout);
+}
+
 async function api(path, options = {}) {
   const opts = { ...options, headers: { ...(options.headers || {}) } };
   if (opts.body && typeof opts.body !== 'string') {
@@ -149,14 +226,16 @@ function setBusy(value) {
 }
 
 function applyBusyState() {
+  document.body.classList.toggle('busy', busy);
   $$('button').forEach((btn) => {
-    if (btn.id === 'qr-close') return;
+    if (btn.id === 'qr-close' || btn.classList.contains('toast-close')) return;
     btn.disabled = busy;
   });
 }
 
 function showError(message) {
-  renderResult([{ router_name: 'Ошибка', ok: false, output: message }]);
+  renderResult([{ router_name: 'Ошибка', ok: false, output: message }], false);
+  showToast(message, 'err', 8000);
 }
 
 function createResultItem(item) {
@@ -179,7 +258,7 @@ function createResultItem(item) {
   return block;
 }
 
-function renderResult(results) {
+function renderResult(results, notify = true) {
   const container = $('#result-body');
   container.classList.remove('empty');
   container.innerHTML = '';
@@ -190,6 +269,14 @@ function renderResult(results) {
   }
   for (const item of results) {
     container.appendChild(createResultItem(item));
+  }
+  if (notify) {
+    const failed = results.filter((item) => !item.ok).length;
+    if (failed === 0) {
+      showToast(results.length > 1 ? `Операция выполнена успешно (${results.length})` : 'Операция выполнена успешно', 'ok');
+    } else {
+      showToast(`Операция завершена с ошибками: ${failed} из ${results.length}`, 'err', 8000);
+    }
   }
 }
 
@@ -242,8 +329,21 @@ function switchTab(tabName) {
   $$('.tab-panel').forEach((panel) => {
     panel.classList.toggle('hidden', panel.id !== `tab-${tabName}`);
   });
+  try { localStorage.setItem(TAB_STORAGE_KEY, tabName); } catch (err) { /* localStorage недоступен */ }
+  const activeBtn = $(`.tab-button[data-tab="${tabName}"]`);
+  if (activeBtn && activeBtn.scrollIntoView) {
+    activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
   if (tabName === 'amnezia') {
     ensureAmneziaPeerOptions();
+  }
+}
+
+function restoreActiveTab() {
+  let saved = null;
+  try { saved = localStorage.getItem(TAB_STORAGE_KEY); } catch (err) { /* ignore */ }
+  if (saved && $(`.tab-button[data-tab="${saved}"]`)) {
+    switchTab(saved);
   }
 }
 
@@ -2610,7 +2710,9 @@ function bindForms() {
 }
 
 async function init() {
+  initTheme();
   bindForms();
+  restoreActiveTab();
   try {
     await refresh();
   } catch (err) {

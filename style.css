@@ -278,8 +278,19 @@ main {
   gap: 16px;
 }
 
-.tab-panel { display: grid; gap: 16px; }
-.stack { display: grid; gap: 16px; }
+.tab-panel { display: grid; gap: 16px; min-width: 0; }
+.stack { display: grid; gap: 16px; min-width: 0; }
+.subtab-panel { min-width: 0; }
+
+/* Широкий контент (таблицы, длинные коды) не должен распирать грид-колонки:
+   грид-элементы по умолчанию имеют min-width:auto (min-content), из-за чего
+   карточки с таблицами «выталкивают» страницу за границу экрана на мобильных. */
+main > *,
+.tab-panel > *,
+.stack > *,
+.subtab-panel > * {
+  min-width: 0;
+}
 
 .card {
   background: var(--card);
@@ -401,7 +412,11 @@ button {
   font-size: 14px;
   font-weight: 550;
   cursor: pointer;
-  white-space: nowrap;
+  /* Не используем nowrap: длинные подписи кнопок («Переключить на резервный
+     конфиг», «Выбрать конфиг и применить») на узких экранах вылезают за
+     пределы карточки. У вкладок и подвкладок переносы запрещены отдельно. */
+  white-space: normal;
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow-sm);
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.06s ease, box-shadow 0.15s ease;
 }
@@ -478,6 +493,7 @@ label.checkbox-label input { width: auto; box-shadow: none; flex: 0 0 auto; }
   display: grid;
   gap: 1px;
   text-align: left;
+  white-space: normal; /* не наследовать nowrap от button: текст чипа должен переноситься */
   background: var(--card-soft);
   color: var(--text);
   border: 1px solid var(--border);
@@ -485,6 +501,11 @@ label.checkbox-label input { width: auto; box-shadow: none; flex: 0 0 auto; }
   padding: 8px 14px;
   font-weight: 550;
   box-shadow: var(--shadow-sm);
+}
+.router-chip strong,
+.router-chip span {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .router-chip span { color: var(--muted); font-size: 12px; font-weight: 400; }
 .router-chip:hover {
@@ -802,6 +823,7 @@ pre {
   border-radius: 999px;
   padding: 6px 13px;
   font-size: 13px;
+  white-space: nowrap;
   box-shadow: none;
 }
 .subtab-button:hover { color: var(--text); filter: none; background: var(--accent-soft); }
@@ -879,7 +901,9 @@ pre {
   margin: 8px 0;
 }
 .inline-form label { min-width: 160px; gap: 3px; }
-.inline-form button { flex: 0 0 auto; }
+/* Кнопка в инлайн-форме может ужаться и перенести текст, чтобы не
+   выталкивать форму за границы экрана на узких мобильных окнах. */
+.inline-form button { flex: 0 1 auto; min-width: 0; }
 
 .allowed-ips-input { min-width: 260px; }
 .client-name-cell code { word-break: break-all; }

@@ -64,7 +64,11 @@
 
 * { box-sizing: border-box; }
 
-html { scroll-behavior: smooth; }
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
 
 body {
   margin: 0;
@@ -99,6 +103,7 @@ code {
   z-index: 50;
   margin: 0 -16px;
   padding: 0 16px;
+  overflow-x: clip;
   background: var(--topbar-bg);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -123,6 +128,7 @@ header {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -140,7 +146,7 @@ header {
 }
 .brand-logo svg { width: 24px; height: 24px; }
 
-.brand-text { min-width: 0; }
+.brand-text { min-width: 0; overflow: hidden; }
 
 h1 {
   margin: 0;
@@ -148,6 +154,8 @@ h1 {
   font-weight: 700;
   letter-spacing: -0.01em;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .version-badge {
@@ -180,10 +188,10 @@ h1 {
   width: 38px;
   height: 38px;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
   border-radius: 11px;
   background: var(--card);
-  color: var(--muted);
+  color: var(--accent);
   box-shadow: var(--shadow-sm);
 }
 .theme-toggle:hover {
@@ -896,6 +904,12 @@ pre {
   .brand-logo svg { width: 20px; height: 20px; }
   .card { padding: 16px; }
   .tabs { padding-bottom: 8px; }
+}
+
+@media (max-width: 380px) {
+  .version-badge { display: none; }
+  .brand { gap: 9px; }
+  header { gap: 8px; }
 }
 
 @media (max-width: 640px) {

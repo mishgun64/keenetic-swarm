@@ -27,7 +27,7 @@ RUN apt-get update \
 RUN (getent group 1000 || groupadd --gid 1000 keenetic) \
     && (getent passwd 1000 || useradd --uid 1000 --gid 1000 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin keenetic)
 
-COPY app.py awg_agent.py index.html app.js qrcode.js style.css ./
+COPY app.py awg_agent.py index.html app.js theme.js qrcode.js style.css ./
 
 ENV PYTHONUNBUFFERED=1 \
     HOME=/tmp \

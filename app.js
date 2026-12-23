@@ -15,6 +15,7 @@ const state = {
   awgServers: [],
   awgServerStates: {},
   groups: [],
+  scheduledTasks: [],
   domainLists: [],
   domainListsDefaultsLoadedAt: '',
   domainListsSource: '',
@@ -65,6 +66,78 @@ function formatDate(iso) {
   return date.toLocaleString('ru-RU');
 }
 
+function pad2(value) {
+  return String(value).padStart(2, '0');
+}
+
+function toLocalDatetimeValue(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+function defaultScheduleValue(offsetMinutes = 10) {
+  return toLocalDatetimeValue(new Date(Date.now() + offsetMinutes * 60 * 1000));
+}
+
+async function scheduleOperation(action, payload, input, description) {
+  const rawValue = input && input.value ? input.value : '';
+  if (!rawValue) {
+    showError('Укажите дату и время применения');
+    return;
+  }
+  const when = new Date(rawValue);
+  if (Number.isNaN(when.getTime())) {
+    showError('Некорректная дата и время');
+    return;
+  }
+  if (when.getTime() <= Date.now()) {
+    showError('Дата и время применения должны быть в будущем');
+    return;
+  }
+  if (description && !confirm(`${description}\nПрименить: ${when.toLocaleString('ru-RU')}?`)) return;
+  try {
+    setBusy(true);
+    await api('/api/scheduled-tasks', {
+      method: 'POST',
+      body: {
+        action,
+        run_at: when.toISOString(),
+        payload,
+      },
+    });
+    await refresh();
+    renderResult([{
+      router_name: 'Расписание',
+      ok: true,
+      output: `Операция запланирована на ${when.toLocaleString('ru-RU')}.`,
+    }]);
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function createScheduleRow(labelText, buttonText, inputId = '') {
+  const row = document.createElement('div');
+  row.className = 'inline-form schedule-row';
+  const label = document.createElement('label');
+  label.textContent = labelText;
+  const input = document.createElement('input');
+  input.type = 'datetime-local';
+  input.step = '60';
+  input.value = defaultScheduleValue(10);
+  input.min = toLocalDatetimeValue(new Date());
+  if (inputId) input.id = inputId;
+  label.appendChild(input);
+  row.appendChild(label);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary';
+  button.textContent = buttonText;
+  row.appendChild(button);
+  return { row, input, button };
+}
+
 function routerName(routerId) {
   const router = state.routers.find((r) => r.id === routerId);
   return router ? `${router.name} (${router.ip})` : 'роутер не найден';
@@ -86,6 +159,26 @@ function showError(message) {
   renderResult([{ router_name: 'Ошибка', ok: false, output: message }]);
 }
 
+function createResultItem(item) {
+  const block = document.createElement('div');
+  block.className = `result-item ${item.ok ? 'ok' : 'fail'}`;
+  const title = document.createElement('div');
+  title.className = 'title';
+  const label = item.router_name || item.router_ip || 'Результат';
+  title.textContent = `${label}${item.router_ip && item.router_name ? ` (${item.router_ip})` : ''} — `;
+  const status = document.createElement('span');
+  status.className = 'status';
+  status.textContent = item.ok ? 'успешно' : 'ошибка';
+  title.appendChild(status);
+  block.appendChild(title);
+  if (item.output) {
+    const pre = document.createElement('pre');
+    pre.textContent = item.output;
+    block.appendChild(pre);
+  }
+  return block;
+}
+
 function renderResult(results) {
   const container = $('#result-body');
   container.classList.remove('empty');
@@ -96,23 +189,7 @@ function renderResult(results) {
     return;
   }
   for (const item of results) {
-    const block = document.createElement('div');
-    block.className = `result-item ${item.ok ? 'ok' : 'fail'}`;
-    const title = document.createElement('div');
-    title.className = 'title';
-    const label = item.router_name || item.router_ip || 'Результат';
-    title.textContent = `${label}${item.router_ip && item.router_name ? ` (${item.router_ip})` : ''} — `;
-    const status = document.createElement('span');
-    status.className = 'status';
-    status.textContent = item.ok ? 'успешно' : 'ошибка';
-    title.appendChild(status);
-    block.appendChild(title);
-    if (item.output) {
-      const pre = document.createElement('pre');
-      pre.textContent = item.output;
-      block.appendChild(pre);
-    }
-    container.appendChild(block);
+    container.appendChild(createResultItem(item));
   }
 }
 
@@ -419,6 +496,11 @@ function renderWgTab() {
     statusWrap.appendChild(badge);
   }
 
+  const wgScheduleInput = $('#wg-schedule-at');
+  if (wgScheduleInput) {
+    wgScheduleInput.min = toLocalDatetimeValue(new Date());
+    if (!wgScheduleInput.value) wgScheduleInput.value = defaultScheduleValue(10);
+  }
   $('#wg-public-key').textContent = server.public_key;
   $('#wg-meta').textContent = `Address: ${server.address}, порт: ${server.listen_port}, пиров: ${server.peers.length}, Endpoint: ${server.endpoint}, обновлён: ${formatDate(server.updated)}`;
   $('#wg-edit-display-name').value = server.display_name;
@@ -961,6 +1043,24 @@ function renderAmneziaClients() {
     configHead.appendChild(switchBtn);
     configBlock.appendChild(configHead);
 
+    const switchSchedule = createScheduleRow(
+      `Отложенное переключение на ${targetSlotLabel} конфиг`,
+      'Запланировать переключение',
+    );
+    switchSchedule.button.disabled = !targetConfig.config_uploaded;
+    if (!targetConfig.config_uploaded) {
+      switchSchedule.button.title = `Сначала задайте ${targetSlotLabel} конфиг`;
+    }
+    switchSchedule.button.addEventListener('click', () => {
+      scheduleOperation(
+        'amnezia_client_switch',
+        { router_id: router.id, slot: targetSlot },
+        switchSchedule.input,
+        `Переключить роутер ${router.name} (${router.ip}) на ${targetSlotLabel} конфиг и применить списки доменов`,
+      );
+    });
+    configBlock.appendChild(switchSchedule.row);
+
     const slotDefs = [
       { key: 'primary', label: 'Основной конфиг' },
       { key: 'backup', label: 'Резервный конфиг' },
@@ -1217,6 +1317,23 @@ function renderAmneziaClients() {
     });
     domainActions.appendChild(applyRoutesBtn);
     domainBlock.appendChild(domainActions);
+
+    const routesSchedule = createScheduleRow(
+      'Отложенное применение маршрутов: дата и время',
+      'Запланировать маршруты',
+    );
+    routesSchedule.button.addEventListener('click', () => {
+      const selectedIds = domainGrid
+        ? Array.from(domainGrid.querySelectorAll('input[type="checkbox"]:checked')).map((item) => item.value)
+        : [];
+      scheduleOperation(
+        'amnezia_client_routes',
+        { router_id: router.id, list_ids: selectedIds },
+        routesSchedule.input,
+        `Применить DNS-маршруты по выбранным спискам на роутере ${router.name} (${router.ip})`,
+      );
+    });
+    domainBlock.appendChild(routesSchedule.row);
     card.appendChild(domainBlock);
 
     list.appendChild(card);
@@ -1963,6 +2080,130 @@ function renderGroups() {
       }
     });
     actions.appendChild(delBtn);
+
+    const groupSchedule = createScheduleRow(
+      'Отложенное применение: дата и время',
+      'Запланировать применение',
+    );
+    groupSchedule.button.addEventListener('click', () => {
+      scheduleOperation(
+        'group_apply',
+        { group_id: group.id },
+        groupSchedule.input,
+        `Применить общие настройки группы «${group.name}» к роутерам (${routerLabels.join(', ')})`,
+      );
+    });
+    card.appendChild(groupSchedule.row);
+    list.appendChild(card);
+  }
+}
+
+//------------------------------------Расписание------------------------------------
+
+function renderScheduledTasks() {
+  const list = $('#scheduled-tasks-list');
+  if (!list) return;
+  list.innerHTML = '';
+  const tasks = state.scheduledTasks || [];
+  if (tasks.length === 0) {
+    const card = document.createElement('section');
+    card.className = 'card';
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = 'Отложенных задач нет.';
+    card.appendChild(empty);
+    list.appendChild(card);
+    return;
+  }
+  const statusLabels = {
+    pending: 'Ожидает',
+    running: 'Выполняется',
+    done: 'Выполнено',
+    failed: 'Ошибка',
+    cancelled: 'Отменено',
+  };
+  const statusClasses = {
+    pending: 'warn',
+    running: 'warn',
+    done: 'ok',
+    failed: 'err',
+    cancelled: '',
+  };
+  for (const task of tasks) {
+    const card = document.createElement('section');
+    card.className = 'card';
+    const head = document.createElement('div');
+    head.className = 'section-head';
+    const textWrap = document.createElement('div');
+    const title = document.createElement('h3');
+    title.style.margin = '0';
+    title.textContent = task.label || task.action;
+    textWrap.appendChild(title);
+    const meta = document.createElement('p');
+    meta.className = 'hint';
+    const metaParts = [`Запланировано на: ${formatDate(task.run_at)}`];
+    if (task.created) metaParts.push(`создано: ${formatDate(task.created)}`);
+    if (task.started_at) metaParts.push(`начато: ${formatDate(task.started_at)}`);
+    if (task.finished_at) metaParts.push(`завершено: ${formatDate(task.finished_at)}`);
+    meta.textContent = metaParts.join(' · ');
+    textWrap.appendChild(meta);
+    head.appendChild(textWrap);
+    const badgeWrap = document.createElement('div');
+    badgeWrap.className = 'actions-row';
+    const badge = document.createElement('span');
+    badge.className = `badge ${statusClasses[task.status] || ''}`;
+    badge.textContent = statusLabels[task.status] || task.status;
+    badgeWrap.appendChild(badge);
+    if (task.status === 'pending' || task.status === 'running') {
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = task.status === 'pending' ? 'secondary small' : 'secondary small';
+      cancelBtn.textContent = task.status === 'pending' ? 'Отменить' : 'Выполняется…';
+      cancelBtn.disabled = task.status === 'running';
+      cancelBtn.addEventListener('click', async () => {
+        if (!confirm(`Отменить отложенную задачу «${task.label}»?`)) return;
+        try {
+          setBusy(true);
+          await api(`/api/scheduled-tasks/${encodeURIComponent(task.id)}`, { method: 'DELETE' });
+          await refresh();
+        } catch (err) {
+          showError(err.message);
+        } finally {
+          setBusy(false);
+        }
+      });
+      badgeWrap.appendChild(cancelBtn);
+    } else {
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'secondary small';
+      removeBtn.textContent = 'Убрать';
+      removeBtn.addEventListener('click', async () => {
+        try {
+          setBusy(true);
+          await api(`/api/scheduled-tasks/${encodeURIComponent(task.id)}`, { method: 'DELETE' });
+          await refresh();
+        } catch (err) {
+          showError(err.message);
+        } finally {
+          setBusy(false);
+        }
+      });
+      badgeWrap.appendChild(removeBtn);
+    }
+    head.appendChild(badgeWrap);
+    card.appendChild(head);
+    if (task.error) {
+      const error = document.createElement('p');
+      error.className = 'hint';
+      error.textContent = `Ошибка: ${task.error}`;
+      card.appendChild(error);
+    }
+    if (Array.isArray(task.results) && task.results.length > 0) {
+      for (const item of task.results) {
+        card.appendChild(createResultItem(item));
+      }
+    }
     list.appendChild(card);
   }
 }
@@ -1979,6 +2220,7 @@ async function refresh() {
   state.amneziaClients = data.amnezia_clients || [];
   state.awgServers = data.awg_servers || [];
   state.groups = data.groups || [];
+  state.scheduledTasks = data.scheduled_tasks || [];
   state.domainLists = data.domain_lists || [];
   state.domainListsDefaultsLoadedAt = data.domain_lists_defaults_loaded_at || '';
   state.domainListsSource = data.domain_lists_source || '';
@@ -2000,6 +2242,7 @@ async function refresh() {
   renderAmneziaClients();
   renderAwgServers();
   renderGroups();
+  renderScheduledTasks();
   applyBusyState();
 }
 
@@ -2119,6 +2362,18 @@ function bindForms() {
     } finally {
       setBusy(false);
     }
+  });
+
+  $('#wg-schedule-btn').addEventListener('click', () => {
+    const routerId = state.selectedWgRouter;
+    const server = selectedWgServer();
+    if (!routerId || !server) return;
+    scheduleOperation(
+      'wg_apply',
+      { router_id: routerId, server_id: server.id },
+      $('#wg-schedule-at'),
+      `Применить настройки WireGuard-сервера «${server.display_name}» на роутере ${routerName(routerId)}`,
+    );
   });
 
   $('#wg-download-server').addEventListener('click', async () => {
@@ -2362,6 +2617,24 @@ async function init() {
     showError(err.message);
   }
   applyBusyState();
+
+  setInterval(async () => {
+    if (document.hidden || busy) return;
+    try {
+      const previous = new Map((state.scheduledTasks || []).map((task) => [task.id, task.status]));
+      const data = await api('/api/scheduled-tasks');
+      const tasks = data.tasks || [];
+      const statusChanged = tasks.some((task) => previous.has(task.id) && previous.get(task.id) !== task.status);
+      state.scheduledTasks = tasks;
+      if (statusChanged) {
+        await refresh();
+      } else {
+        renderScheduledTasks();
+      }
+    } catch (err) {
+      // Фоновое обновление расписания не должно мешать работе интерфейса.
+    }
+  }, 10000);
 }
 
 init();

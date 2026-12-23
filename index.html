@@ -19,6 +19,7 @@
     <button type="button" class="tab-button" data-tab="awg-servers" role="tab" aria-selected="false">Серверы AmneziaWG 3.1</button>
     <button type="button" class="tab-button" data-tab="domain-lists" role="tab" aria-selected="false">Списки доменов</button>
     <button type="button" class="tab-button" data-tab="groups" role="tab" aria-selected="false">Группы роутеров</button>
+    <button type="button" class="tab-button" data-tab="schedule" role="tab" aria-selected="false">Расписание</button>
   </nav>
 
   <main>
@@ -116,6 +117,12 @@
                 <button type="button" id="wg-download-server" class="secondary">Скачать конфиг сервера (.conf)</button>
                 <button type="button" id="wg-toggle-generator" class="secondary">Создать ещё один сервер</button>
                 <button type="button" id="wg-delete-server" class="danger">Удалить сервер</button>
+              </div>
+              <div class="inline-form schedule-row">
+                <label>Отложенное применение: дата и время
+                  <input id="wg-schedule-at" type="datetime-local" step="60">
+                </label>
+                <button type="button" id="wg-schedule-btn" class="secondary">Запланировать применение</button>
               </div>
             </div>
 
@@ -263,7 +270,7 @@
     <section id="tab-groups" class="tab-panel hidden">
       <section class="card">
         <h2 id="group-form-title">Новая группа роутеров</h2>
-        <p class="hint">Общие настройки применяются ко всем роутерам группы по кнопке «Применить». При применении DoH все ранее установленные DoH-серверы на роутере удаляются и добавляются только выбранные.</p>
+        <p class="hint">Общие настройки применяются ко всем роутерам группы по кнопке «Применить» или с отсрочкой — в указанные дату и время. При применении DoH все ранее установленные DoH-серверы на роутере удаляются и добавляются только выбранные.</p>
         <form id="group-form" class="grid-form">
           <label>Название группы
             <input id="group-name" placeholder="Домашние" required autocomplete="off">
@@ -292,6 +299,15 @@
       </section>
 
       <div id="groups-list" class="stack"></div>
+    </section>
+
+    <!-- ============================= Расписание ============================= -->
+    <section id="tab-schedule" class="tab-panel hidden">
+      <section class="card">
+        <h2>Отложенное применение</h2>
+        <p class="hint">Настройки и операции, запланированные на указанные дату и время. Время в интерфейсе показывается в локальном часовом поясе браузера, на сервере хранится в UTC. Задачи сохраняются между перезапусками приложения. Отменить можно только ещё не начавшуюся задачу.</p>
+      </section>
+      <div id="scheduled-tasks-list" class="stack"></div>
     </section>
 
     <section class="card" id="result-card">

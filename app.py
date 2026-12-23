@@ -68,6 +68,9 @@ KEENETIC_UI_PASSWORD.
   POST   /api/groups/<gid>                   обновить группу
   DELETE /api/groups/<gid>                   удалить группу
   POST   /api/groups/<gid>/apply             применить общие настройки группы
+  GET    /api/scheduled-tasks                отложенные операции и их статусы
+  POST   /api/scheduled-tasks                запланировать применение {action, run_at, payload}
+  DELETE /api/scheduled-tasks/<id>           отменить ожидающую или убрать завершённую задачу
 
 Зависимостей Python нет — только stdlib.
 """
@@ -98,7 +101,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 #------------------------------------Настройки------------------------------------
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("KEENETIC_DATA_DIR", "/data"))
 WG_SERVERS_DIR = DATA_DIR / "wg-servers"
@@ -116,6 +119,7 @@ AWG_AGENT_REMOTE_PATH = "/usr/local/sbin/keenetic-awg-backend"
 GROUPS_FILE = DATA_DIR / "groups.json"
 ROUTERS_FILE = DATA_DIR / "routers.json"
 DOMAIN_LISTS_FILE = DATA_DIR / "domain-lists.json"
+SCHEDULED_TASKS_FILE = DATA_DIR / "scheduled-tasks.json"
 
 UI_USER = os.environ.get("KEENETIC_UI_USER", "")
 UI_PASSWORD = os.environ.get("KEENETIC_UI_PASSWORD", "")
@@ -154,8 +158,10 @@ DOMAIN_LIST_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 # Операции с роутерами (сеть) — строго по одной.
 OP_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
+TASK_LOCK = threading.Lock()
 COOKIE_LOCK = threading.Lock()
 COOKIE_CACHE = {}
+SCHEDULER_STOP = threading.Event()
 
 logging.basicConfig(
     stream=sys.stderr,
@@ -230,6 +236,8 @@ def ensure_dirs():
                 exc,
             )
             save_domain_lists({"lists": [], "defaults_loaded_at": "", "source": DOMAIN_LISTS_PAGE_URL})
+    if not SCHEDULED_TASKS_FILE.exists():
+        save_scheduled_tasks({"tasks": []})
 
 
 def atomic_write_text(path, text, mode=0o600):
@@ -2098,6 +2106,458 @@ def public_group(group):
     }
 
 
+#------------------------------------Отложенное применение------------------------------------
+
+TASK_ACTION_GROUP_APPLY = "group_apply"
+TASK_ACTION_WG_APPLY = "wg_apply"
+TASK_ACTION_AMNEZIA_CLIENT_SWITCH = "amnezia_client_switch"
+TASK_ACTION_AMNEZIA_CLIENT_ROUTES = "amnezia_client_routes"
+TASK_ACTION_AMNEZIA_CLIENT_TOGGLE = "amnezia_client_toggle"
+TASK_ACTIONS = (
+    TASK_ACTION_GROUP_APPLY,
+    TASK_ACTION_WG_APPLY,
+    TASK_ACTION_AMNEZIA_CLIENT_SWITCH,
+    TASK_ACTION_AMNEZIA_CLIENT_ROUTES,
+    TASK_ACTION_AMNEZIA_CLIENT_TOGGLE,
+)
+TASK_STATUS_LABELS = {
+    "pending": "ожидает",
+    "running": "выполняется",
+    "done": "выполнено",
+    "failed": "ошибка",
+    "cancelled": "отменено",
+}
+MAX_STORED_FINISHED_TASKS = 100
+
+
+def load_scheduled_tasks():
+    data = load_json_file(SCHEDULED_TASKS_FILE, {"tasks": []})
+    tasks = data.get("tasks") if isinstance(data, dict) else None
+    if not isinstance(tasks, list):
+        return {"tasks": []}
+    cleaned = []
+    for item in tasks:
+        if not isinstance(item, dict):
+            continue
+        if not str(item.get("id") or "") or item.get("action") not in TASK_ACTIONS:
+            continue
+        if not str(item.get("run_at") or ""):
+            continue
+        status = str(item.get("status") or "pending")
+        if status not in TASK_STATUS_LABELS:
+            status = "pending"
+        item["status"] = status
+        if not isinstance(item.get("payload"), dict):
+            item["payload"] = {}
+        if not isinstance(item.get("results"), list):
+            item["results"] = []
+        cleaned.append(item)
+    return {"tasks": cleaned}
+
+
+def _prune_scheduled_tasks(tasks):
+    pending = [t for t in tasks if t.get("status") in ("pending", "running")]
+    finished = [t for t in tasks if t.get("status") not in ("pending", "running")]
+    finished.sort(
+        key=lambda t: str(t.get("finished_at") or t.get("created") or ""),
+        reverse=True,
+    )
+    return pending + finished[:MAX_STORED_FINISHED_TASKS]
+
+
+def save_scheduled_tasks(data):
+    tasks = data.get("tasks") if isinstance(data, dict) else []
+    if not isinstance(tasks, list):
+        tasks = []
+    atomic_write_json(SCHEDULED_TASKS_FILE, {"tasks": _prune_scheduled_tasks(tasks)}, mode=0o600)
+
+
+def public_scheduled_task(task):
+    return {
+        "id": task.get("id", ""),
+        "action": task.get("action", ""),
+        "label": task.get("label", ""),
+        "run_at": task.get("run_at", ""),
+        "created": task.get("created", ""),
+        "status": task.get("status", "pending"),
+        "started_at": task.get("started_at", ""),
+        "finished_at": task.get("finished_at", ""),
+        "error": task.get("error", ""),
+        "results": task.get("results") or [],
+    }
+
+
+def list_public_scheduled_tasks():
+    with TASK_LOCK:
+        tasks = load_scheduled_tasks()["tasks"]
+    active = sorted(
+        (t for t in tasks if t.get("status") in ("pending", "running")),
+        key=lambda t: (0 if t.get("status") == "running" else 1, str(t.get("run_at") or "")),
+    )
+    finished = sorted(
+        (t for t in tasks if t.get("status") not in ("pending", "running")),
+        key=lambda t: str(t.get("finished_at") or t.get("created") or ""),
+        reverse=True,
+    )
+    return [public_scheduled_task(t) for t in active + finished[:50]]
+
+
+def parse_task_run_at(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ApiError(400, "Укажите дату и время применения")
+    raw = value.strip()
+    if raw.endswith("Z") or raw.endswith("z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        raise ApiError(400, "Некорректная дата и время (ожидается ISO 8601)")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    parsed = parsed.astimezone(timezone.utc)
+    if parsed <= datetime.now(timezone.utc):
+        raise ApiError(400, "Дата и время применения должны быть в будущем")
+    return parsed.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def parse_task_time(value):
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    if raw.endswith("Z") or raw.endswith("z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def prepare_scheduled_task(data):
+    if not isinstance(data, dict):
+        raise ApiError(400, "Ожидался JSON-объект")
+    action = str(data.get("action") or "").strip()
+    if action not in TASK_ACTIONS:
+        raise ApiError(400, "Неподдерживаемый тип отложенной операции")
+    run_at = parse_task_run_at(data.get("run_at"))
+    raw_payload = data.get("payload", {})
+    if raw_payload is None:
+        raw_payload = {}
+    if not isinstance(raw_payload, dict):
+        raise ApiError(400, "Поле payload должно быть объектом")
+
+    with STATE_LOCK:
+        routers = load_routers()
+        routers_by_id = {r["id"]: r for r in routers}
+
+        if action == TASK_ACTION_GROUP_APPLY:
+            group_id = str(raw_payload.get("group_id") or "")
+            if not ID_RE.match(group_id):
+                raise ApiError(400, "Некорректный ID группы")
+            group = find_group(load_groups(), group_id)
+            if group is None:
+                raise ApiError(404, "Группа не найдена")
+            router_ids = [
+                rid for rid in group.get("router_ids", []) if rid in routers_by_id
+            ]
+            if not router_ids:
+                raise ApiError(400, "В группе нет добавленных роутеров")
+            settings = normalize_group_settings(group.get("settings") or {})
+            payload = {
+                "group_id": group_id,
+                "snapshot": {
+                    "name": group["name"],
+                    "settings": copy.deepcopy(settings),
+                    "router_ids": list(router_ids),
+                    "updated": group.get("updated", ""),
+                },
+            }
+            label = f"Группа «{group['name']}»: применить настройки"
+
+        elif action == TASK_ACTION_WG_APPLY:
+            router_id = str(raw_payload.get("router_id") or "")
+            server_id = str(raw_payload.get("server_id") or "")
+            if not ID_RE.match(router_id):
+                raise ApiError(400, "Некорректный ID роутера")
+            if not ID_RE.match(server_id):
+                raise ApiError(400, "Некорректный ID WireGuard-сервера")
+            router = routers_by_id.get(router_id)
+            if router is None:
+                raise ApiError(404, "Роутер не найден")
+            server = find_wg_server(load_wg_servers(router_id), server_id)
+            if server is None:
+                raise ApiError(404, "WireGuard-сервер не найден")
+            display_name = server.get("display_name") or server.get("name") or "WireGuard"
+            payload = {
+                "router_id": router_id,
+                "server_id": server_id,
+                "snapshot": copy.deepcopy(server),
+            }
+            label = (
+                f"WireGuard «{display_name}» → "
+                f"{router.get('name') or router['ip']}"
+            )
+
+        elif action == TASK_ACTION_AMNEZIA_CLIENT_SWITCH:
+            router_id = str(raw_payload.get("router_id") or "")
+            if not ID_RE.match(router_id):
+                raise ApiError(400, "Некорректный ID роутера")
+            router = routers_by_id.get(router_id)
+            if router is None:
+                raise ApiError(404, "Роутер не найден")
+            raw_slot = raw_payload.get("slot")
+            if raw_slot is not None and str(raw_slot).strip().lower() not in AMNEZIA_CLIENT_CONFIG_SLOTS:
+                raise ApiError(400, "Конфиг должен быть primary или backup")
+            profile = load_amnezia_clients()["routers"].get(router_id)
+            if profile is None:
+                raise ApiError(404, "Для роутера ещё не выбран конфиг пира")
+            if raw_slot is None:
+                current_slot = normalize_amnezia_config_slot(
+                    profile.get("active_config"), "primary"
+                )
+                slot = "backup" if current_slot == "primary" else "primary"
+            else:
+                slot = normalize_amnezia_config_slot(raw_slot, "primary")
+            if not amnezia_client_conf_path(router_id, slot).is_file():
+                slot_label = "резервный" if slot == "backup" else "основной"
+                raise ApiError(400, f"Сначала выберите {slot_label} конфиг пира")
+            slot_label = "резервный" if slot == "backup" else "основной"
+            payload = {"router_id": router_id, "slot": slot}
+            label = (
+                f"AmneziaWG {router.get('name') or router['ip']}: "
+                f"переключить на {slot_label} конфиг"
+            )
+
+        elif action == TASK_ACTION_AMNEZIA_CLIENT_ROUTES:
+            router_id = str(raw_payload.get("router_id") or "")
+            if not ID_RE.match(router_id):
+                raise ApiError(400, "Некорректный ID роутера")
+            router = routers_by_id.get(router_id)
+            if router is None:
+                raise ApiError(404, "Роутер не найден")
+            payload = {"router_id": router_id}
+            if "list_ids" in raw_payload:
+                domain_lists = load_domain_lists()["lists"]
+                payload["list_ids"] = normalize_selected_domain_list_ids(
+                    raw_payload.get("list_ids"), domain_lists
+                )
+            label = (
+                f"AmneziaWG {router.get('name') or router['ip']}: "
+                "применить DNS-маршруты"
+            )
+
+        elif action == TASK_ACTION_AMNEZIA_CLIENT_TOGGLE:
+            router_id = str(raw_payload.get("router_id") or "")
+            if not ID_RE.match(router_id):
+                raise ApiError(400, "Некорректный ID роутера")
+            router = routers_by_id.get(router_id)
+            if router is None:
+                raise ApiError(404, "Роутер не найден")
+            enabled = raw_payload.get("enabled")
+            if not isinstance(enabled, bool):
+                raise ApiError(400, "Поле enabled должно быть true или false")
+            payload = {"router_id": router_id, "enabled": enabled}
+            label = (
+                f"AmneziaWG {router.get('name') or router['ip']}: "
+                f"{'включить' if enabled else 'выключить'} подключение"
+            )
+
+        else:  # pragma: no cover - защита от рассинхронизации списка действий
+            raise ApiError(400, "Неподдерживаемый тип отложенной операции")
+
+    timestamp = now_iso()
+    task = {
+        "id": uuid.uuid4().hex[:12],
+        "action": action,
+        "label": label,
+        "run_at": run_at,
+        "created": timestamp,
+        "status": "pending",
+        "started_at": "",
+        "finished_at": "",
+        "payload": payload,
+        "results": [],
+        "error": "",
+    }
+    with TASK_LOCK:
+        store = load_scheduled_tasks()
+        store["tasks"].append(task)
+        save_scheduled_tasks(store)
+    log.info(
+        "Запланировано применение %s (%s) на %s",
+        action,
+        task["id"],
+        run_at,
+    )
+    return task
+
+
+class TaskDispatchContext:
+    """Минимальный контекст для вызова обработчиков операций вне HTTP-запроса."""
+
+    def __init__(self, body=None):
+        self._body = dict(body or {})
+        self.status = None
+        self.payload = None
+
+    def _read_json(self, allow_empty=False):
+        data = dict(self._body)
+        if not data and not allow_empty:
+            raise ApiError(400, "Пустое тело запроса")
+        return data
+
+    def _json(self, status, payload, extra_headers=None):
+        self.status = status
+        self.payload = payload
+
+
+def execute_scheduled_task(task):
+    action = task.get("action")
+    payload = task.get("payload") or {}
+    ctx = TaskDispatchContext()
+
+    if action == TASK_ACTION_GROUP_APPLY:
+        Handler._apply_group(
+            ctx,
+            str(payload.get("group_id") or ""),
+            snapshot=payload.get("snapshot"),
+        )
+    elif action == TASK_ACTION_WG_APPLY:
+        Handler._apply_wg_server(
+            ctx,
+            str(payload.get("router_id") or ""),
+            str(payload.get("server_id") or ""),
+            snapshot=payload.get("snapshot"),
+        )
+    elif action == TASK_ACTION_AMNEZIA_CLIENT_SWITCH:
+        ctx._body = {"slot": payload.get("slot")}
+        Handler._switch_amnezia_client_config(ctx, str(payload.get("router_id") or ""))
+    elif action == TASK_ACTION_AMNEZIA_CLIENT_ROUTES:
+        body = {}
+        if "list_ids" in payload:
+            body["list_ids"] = payload.get("list_ids")
+        ctx._body = body
+        Handler._apply_amnezia_client_domain_routes(
+            ctx, str(payload.get("router_id") or "")
+        )
+    elif action == TASK_ACTION_AMNEZIA_CLIENT_TOGGLE:
+        ctx._body = {"enabled": payload.get("enabled")}
+        Handler._toggle_amnezia_client(ctx, str(payload.get("router_id") or ""))
+    else:
+        raise RuntimeError(f"Неизвестное действие задачи: {action}")
+
+    if ctx.status is None:
+        raise RuntimeError("Операция не вернула результат")
+    if ctx.status >= 400:
+        error = ""
+        if isinstance(ctx.payload, dict):
+            error = str(ctx.payload.get("error") or "")
+        raise ApiError(ctx.status, error or f"HTTP {ctx.status}")
+
+    data = ctx.payload if isinstance(ctx.payload, dict) else {}
+    results = data.get("results") if isinstance(data.get("results"), list) else []
+    ok = bool(data.get("ok", True))
+    if ok:
+        return "done", results, ""
+    failed = [
+        f"{item.get('router_name') or item.get('router_ip') or 'роутер'}: {item.get('output') or 'ошибка'}"
+        for item in results
+        if isinstance(item, dict) and not item.get("ok")
+    ]
+    error = "; ".join(failed) or "Операция завершилась с ошибкой"
+    return "failed", results, error
+
+
+def execute_and_finish_scheduled_task(task):
+    try:
+        status, results, error = execute_scheduled_task(task)
+    except ApiError as exc:
+        status, results, error = "failed", [], exc.message
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Ошибка выполнения отложенной задачи %s", task.get("id"))
+        status, results, error = "failed", [], str(exc)
+
+    finished_at = now_iso()
+    with TASK_LOCK:
+        store = load_scheduled_tasks()
+        target = next(
+            (t for t in store["tasks"] if t.get("id") == task.get("id")), None
+        )
+        if target is not None:
+            target["status"] = status
+            target["finished_at"] = finished_at
+            target["results"] = results
+            target["error"] = error
+            save_scheduled_tasks(store)
+    log.info(
+        "Отложенная задача %s (%s): %s%s",
+        task.get("id"),
+        task.get("action"),
+        status,
+        f" — {error}" if error else "",
+    )
+
+
+def claim_next_due_scheduled_task():
+    now = datetime.now(timezone.utc)
+    with TASK_LOCK:
+        store = load_scheduled_tasks()
+        due = []
+        for task in store["tasks"]:
+            if task.get("status") != "pending":
+                continue
+            run_at = parse_task_time(task.get("run_at"))
+            if run_at is None or run_at <= now:
+                due.append((run_at or now, task))
+        if not due:
+            return None
+        due.sort(key=lambda item: item[0])
+        task = due[0][1]
+        task["status"] = "running"
+        task["started_at"] = now_iso()
+        save_scheduled_tasks(store)
+        return copy.deepcopy(task)
+
+
+def recover_interrupted_scheduled_tasks():
+    with TASK_LOCK:
+        store = load_scheduled_tasks()
+        changed = False
+        for task in store["tasks"]:
+            if task.get("status") == "running":
+                task["status"] = "failed"
+                task["finished_at"] = now_iso()
+                task["error"] = "Выполнение прервано перезапуском приложения"
+                changed = True
+        if changed:
+            save_scheduled_tasks(store)
+
+
+def scheduler_loop():
+    recover_interrupted_scheduled_tasks()
+    while not SCHEDULER_STOP.is_set():
+        try:
+            task = claim_next_due_scheduled_task()
+            if task is not None:
+                execute_and_finish_scheduled_task(task)
+                continue
+        except Exception:  # noqa: BLE001
+            log.exception("Ошибка планировщика отложенных задач")
+        SCHEDULER_STOP.wait(1.0)
+
+
+def start_scheduler():
+    thread = threading.Thread(
+        target=scheduler_loop,
+        name="keenetic-swarm-scheduler",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
 #------------------------------------RCI API Keenetic------------------------------------
 
 def _json_error_messages(obj):
@@ -3434,11 +3894,29 @@ class Handler(BaseHTTPRequestHandler):
             self._get_state()
             return
 
+        if method == "GET" and path == "/api/scheduled-tasks":
+            self._list_scheduled_tasks()
+            return
+
+        if method == "POST" and path == "/api/scheduled-tasks":
+            self._create_scheduled_task()
+            return
+
         if method == "POST" and path == "/api/routers":
             self._add_router()
             return
 
         parts = [unquote(part) for part in path.strip("/").split("/") if part]
+
+        # /api/scheduled-tasks/<id> — отложенные операции
+        if (
+            len(parts) == 3
+            and parts[0] == "api"
+            and parts[1] == "scheduled-tasks"
+            and method == "DELETE"
+        ):
+            self._delete_scheduled_task(parts[2])
+            return
 
         # /api/routers/<rid>/...
         if len(parts) >= 3 and parts[0] == "api" and parts[1] == "routers":
@@ -3790,6 +4268,7 @@ class Handler(BaseHTTPRequestHandler):
                 "amnezia_clients": amnezia_clients,
                 "awg_servers": awg_servers,
                 "groups": groups,
+                "scheduled_tasks": list_public_scheduled_tasks(),
                 "domain_lists": [public_domain_list(item) for item in domain_lists],
                 "domain_lists_defaults_loaded_at": domain_lists_store.get(
                     "defaults_loaded_at", ""
@@ -4111,12 +4590,23 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
 
-    def _apply_wg_server(self, router_id, server_id):
+    def _apply_wg_server(self, router_id, server_id, snapshot=None):
         router = require_router(router_id)
         with STATE_LOCK:
-            server = find_wg_server(load_wg_servers(router_id), server_id)
-        if server is None:
-            raise ApiError(404, "WireGuard-сервер не найден")
+            current_server = find_wg_server(load_wg_servers(router_id), server_id)
+            if current_server is None:
+                raise ApiError(404, "WireGuard-сервер не найден")
+            if snapshot is not None:
+                if not isinstance(snapshot, dict):
+                    raise ApiError(400, "Некорректный снимок WireGuard-сервера")
+                server = copy.deepcopy(snapshot)
+                server["id"] = server_id
+                server["router_id"] = router_id
+            else:
+                server = copy.deepcopy(current_server)
+            snapshot_updated = (
+                str(snapshot.get("updated") or "") if isinstance(snapshot, dict) else ""
+            )
 
         server_label = server.get("display_name") or server["name"]
         result = {"router_id": router["id"], "router_name": router.get("name") or router["ip"],
@@ -4138,10 +4628,15 @@ class Handler(BaseHTTPRequestHandler):
                 servers = load_wg_servers(router_id)
                 current = find_wg_server(servers, server_id)
                 if current is not None:
+                    unchanged = (
+                        snapshot is None
+                        or str(current.get("updated") or "") == snapshot_updated
+                    )
                     current["applied_at"] = now_iso()
                     current["applied_interface_id"] = applied_interface_id
                     current["applied_peer_keys"] = applied_peer_keys
-                    current["dirty"] = False
+                    if unchanged:
+                        current["dirty"] = False
                     save_wg_servers(router_id, servers)
         self._json(200, {
             "ok": result["ok"],
@@ -5879,6 +6374,43 @@ class Handler(BaseHTTPRequestHandler):
 
     #------------------------------------Группы роутеров------------------------------------
 
+    #------------------------------------Отложенные операции------------------------------------
+
+    def _list_scheduled_tasks(self):
+        self._json(200, {"tasks": list_public_scheduled_tasks()})
+
+    def _create_scheduled_task(self):
+        data = self._read_json()
+        task = prepare_scheduled_task(data)
+        self._json(201, {"task": public_scheduled_task(task)})
+
+    def _delete_scheduled_task(self, task_id):
+        if not ID_RE.match(task_id or ""):
+            raise ApiError(400, "Некорректный ID отложенной задачи")
+        with TASK_LOCK:
+            store = load_scheduled_tasks()
+            task = next(
+                (t for t in store["tasks"] if t.get("id") == task_id), None
+            )
+            if task is None:
+                raise ApiError(404, "Отложенная задача не найдена")
+            if task.get("status") == "running":
+                raise ApiError(409, "Нельзя отменить выполняющуюся задачу")
+            if task.get("status") == "pending":
+                task["status"] = "cancelled"
+                task["finished_at"] = now_iso()
+                task["error"] = "Отменено пользователем"
+                save_scheduled_tasks(store)
+                public = public_scheduled_task(task)
+            else:
+                store["tasks"] = [
+                    t for t in store["tasks"] if t.get("id") != task_id
+                ]
+                save_scheduled_tasks(store)
+                public = None
+        log.info("Отложенная задача %s: %s", task_id, public["status"] if public else "удалена")
+        self._json(200, {"ok": True, "task": public})
+
     def _create_group(self):
         data = self._read_json()
         name = normalize_label(data.get("name"), "название группы", max_len=80)
@@ -5957,18 +6489,31 @@ class Handler(BaseHTTPRequestHandler):
         log.info("Удалена группа роутеров %s", group.get("name"))
         self._json(200, {"ok": True})
 
-    def _apply_group(self, group_id):
+    def _apply_group(self, group_id, snapshot=None):
         with STATE_LOCK:
             store = load_groups()
             group = find_group(store, group_id)
             if group is None:
                 raise ApiError(404, "Группа не найдена")
-            settings = dict(group.get("settings") or {})
             routers_by_id = {r["id"]: r for r in load_routers()}
-            router_ids = [rid for rid in group.get("router_ids", []) if rid in routers_by_id]
+            if snapshot is not None:
+                if not isinstance(snapshot, dict):
+                    raise ApiError(400, "Некорректный снимок настроек группы")
+                name = str(snapshot.get("name") or group["name"])
+                settings = normalize_group_settings(snapshot.get("settings") or {})
+                requested_ids = snapshot.get("router_ids")
+                if not isinstance(requested_ids, list):
+                    requested_ids = group.get("router_ids", [])
+                router_ids = [rid for rid in requested_ids if rid in routers_by_id]
+            else:
+                name = group["name"]
+                settings = dict(group.get("settings") or {})
+                router_ids = [
+                    rid for rid in group.get("router_ids", []) if rid in routers_by_id
+                ]
+                requested_ids = None
             if not router_ids:
                 raise ApiError(400, "В группе нет добавленных роутеров")
-            name = group["name"]
 
         results = []
         with OP_LOCK:
@@ -5998,8 +6543,19 @@ class Handler(BaseHTTPRequestHandler):
             if group is not None:
                 group["last_attempt"] = now_iso()
                 if all_ok:
-                    group["applied_at"] = now_iso()
-                    group["dirty"] = False
+                    if snapshot is None:
+                        matches_current = True
+                    else:
+                        current_router_ids = [
+                            rid for rid in group.get("router_ids", []) if rid in routers_by_id
+                        ]
+                        matches_current = (
+                            settings == normalize_group_settings(group.get("settings") or {})
+                            and router_ids == current_router_ids
+                        )
+                    if matches_current:
+                        group["applied_at"] = now_iso()
+                        group["dirty"] = False
                 save_groups(store)
             public = public_group(group) if group else None
         log.info(
@@ -6018,12 +6574,14 @@ def main():
     ensure_dirs()
     httpd = ThreadingHTTPServer((BIND_ADDRESS, BIND_PORT), Handler)
     httpd.daemon_threads = True
+    start_scheduler()
     log.info("Keenetic Swarm слушает %s:%s (data=%s)", BIND_ADDRESS, BIND_PORT, DATA_DIR)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        SCHEDULER_STOP.set()
         httpd.server_close()
     return 0
 

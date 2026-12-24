@@ -3729,6 +3729,11 @@ def apply_wg_server_to_router(router, server):
                 "comment": peer["name"],
                 "connect": True,
             }
+            keepalive_raw = peer.get("persistent_keepalive")
+            if keepalive_raw not in (None, ""):
+                peer_payload["keepalive-interval"] = {
+                    "interval": parse_keepalive(keepalive_raw, 25)
+                }
             if peer.get("preshared_key"):
                 peer_payload["preshared-key"] = peer["preshared_key"]
             client.post_rci(

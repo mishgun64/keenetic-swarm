@@ -385,14 +385,36 @@ def firmware_supports_amnezia(value):
     return version >= AMNEZIA_MIN_FIRMWARE
 
 
+FIRMWARE_VERSION_KEYS = ("release", "version", "firmware", "sw_version", "title")
+
+
+def _version_rank(value):
+    """Ранг версии для сравнения: (кол-во компонентов, числа, строка)."""
+    match = re.search(r"\d+(?:\.\d+){1,3}", str(value or ""))
+    if not match:
+        return None
+    candidate = match.group(0)
+    parts = tuple(int(part) for part in candidate.split("."))
+    return (len(parts), parts, candidate)
+
+
 def _firmware_version_from_object(obj):
     if not isinstance(obj, dict):
         return ""
-    for key in ("release", "version", "firmware", "sw_version"):
+    best = ""
+    best_rank = None
+    for key in FIRMWARE_VERSION_KEYS:
         value = obj.get(key)
-        if isinstance(value, (str, int, float)) and str(value).strip():
-            return str(value).strip()
-    return ""
+        if not isinstance(value, (str, int, float)):
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        rank = _version_rank(text)
+        if rank is not None and (best_rank is None or rank > best_rank):
+            best_rank = rank
+            best = rank[2]
+    return best
 
 
 def rci_get_firmware_version(client):
@@ -406,16 +428,22 @@ def rci_get_firmware_version(client):
         if version_obj is None:
             version_obj = data.get("version")
     if isinstance(version_obj, list):
-        for item in version_obj:
-            if _firmware_version_from_object(item):
-                version_obj = item
-                break
-        else:
-            version_obj = None
-    version = _firmware_version_from_object(version_obj)
-    if version:
-        return version
-    # Последняя попытка — найти в ответе первую строку вида X.Y[.Z].
+        items = [item for item in version_obj if isinstance(item, dict)]
+    elif isinstance(version_obj, dict):
+        items = [version_obj]
+    else:
+        items = []
+    best = ""
+    best_rank = None
+    for item in items:
+        value = _firmware_version_from_object(item)
+        rank = _version_rank(value)
+        if rank is not None and (best_rank is None or rank > best_rank):
+            best_rank = rank
+            best = value
+    if best:
+        return best
+    # Последняя попытка — найти в ответе строку вида X.Y[.Z].
     match = re.search(r"(\d+(?:\.\d+){1,3})", json.dumps(data, ensure_ascii=False))
     return match.group(1) if match else ""
 

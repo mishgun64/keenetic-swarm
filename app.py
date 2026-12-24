@@ -412,18 +412,42 @@ def _collect_version_strings(value, results):
             _collect_version_strings(item, results)
 
 
+def _collect_title_strings(value, results):
+    """Рекурсивно собирает значения поля title из ответа RCI."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "title" and isinstance(item, (str, int, float)):
+                text = str(item).strip()
+                if text:
+                    results.append(text)
+            _collect_title_strings(item, results)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_title_strings(item, results)
+
+
 def rci_get_firmware_version(client):
     """Возвращает строку версии прошивки роутера через RCI /rci/show/version.
 
-    Ищет версию по всем ключам release/version/firmware/sw_version/title в любой
-    вложенности ответа и выбирает наиболее полную запись (например 5.2.2
-    предпочтительнее 5.02).
+    Приоритетно использует значение title из вывода show version. Если title
+    отсутствует, ищет версию по остальным ключам release/version/firmware/
+    sw_version в любой вложенности ответа и выбирает наиболее полную запись
+    (например 5.2.2 предпочтительнее 5.02).
     """
     data = client.get_json("/rci/show/version", timeout=RCI_TIMEOUT)
-    candidates = []
-    _collect_version_strings(data, candidates)
+    titles = []
+    _collect_title_strings(data, titles)
     best = ""
     best_rank = None
+    for text in titles:
+        rank = _version_rank(text)
+        if rank is not None and (best_rank is None or rank > best_rank):
+            best_rank = rank
+            best = rank[2]
+    if best:
+        return best
+    candidates = []
+    _collect_version_strings(data, candidates)
     for text in candidates:
         rank = _version_rank(text)
         if rank is not None and (best_rank is None or rank > best_rank):

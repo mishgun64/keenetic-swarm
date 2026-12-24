@@ -252,6 +252,20 @@
               </table>
             </div>
             <p id="wg-peers-empty" class="empty hidden">Пиров пока нет.</p>
+
+            <h3>Конфиги клиентов</h3>
+            <p class="hint">Добавьте одну или несколько клиентских конфигураций <code>.conf</code> файлами или вставкой текста. Конфигурации сопоставляются с пирами по публичному ключу; если пира ещё нет — он будет создан. Приватные ключи клиентов сохраняются локально, после чего для пира доступны QR-код и скачивание <code>.conf</code>.</p>
+            <form id="wg-client-configs-form" class="grid-form">
+              <label>Файлы конфигураций клиентов (.conf, можно несколько)
+                <input id="wg-client-configs-files" type="file" accept=".conf,.txt,text/plain" multiple autocomplete="off">
+              </label>
+              <label class="full-width">Текст конфигураций клиентов (можно несколько, каждый начинается с [Interface])
+                <textarea id="wg-client-configs-text" class="key-textarea wg-import-textarea" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.8.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = vpn.example.com:51820" spellcheck="false"></textarea>
+              </label>
+              <div class="actions-row full-width">
+                <button type="submit" id="wg-client-configs-submit">Добавить конфиги клиентов</button>
+              </div>
+            </form>
           </div>
         </section>
       </div>

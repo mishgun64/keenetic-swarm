@@ -21,8 +21,12 @@ pip-зависимостей (только stdlib), упакованный в Do
   - создание сервера из готовой конфигурации `.conf` (файлом или вставкой
     текста): разбираются `[Interface]` (PrivateKey, Address, ListenPort) и
     секции `[Peer]` (PublicKey, PresharedKey, AllowedIPs, комментарий как имя
-    пира); для импортированных пиров приватный ключ неизвестен, поэтому их
-    клиентские `.conf`/QR-код не выгружаются, но сервер применяется на роутере;
+    пира);
+  - добавление конфигураций клиентов `.conf` (одной или нескольких, файлами
+    или вставкой текста): конфигурации сопоставляются с пирами по публичному
+    ключу (при совпадении обновляются приватный ключ, AllowedIP, PresharedKey
+    и Keepalive), а для отсутствующего пира создаётся новый; после этого для
+    пира доступны скачивание `.conf` и QR-код; сервер применяется на роутере;
   - управление пирами: добавление (авто-выделение IP из сети сервера,
     PresharedKey, PersistentKeepalive), удаление, таблица пиров;
   - скачивание `.conf` пира и сервера, QR-код клиентского подключения;
@@ -188,6 +192,7 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | POST | `/api/routers/<id>/wg-servers/<sid>/settings` | сохранить настройки сервера локально, включая `display_name` |
 | DELETE | `/api/routers/<id>/wg-servers/<sid>` | удалить сервер и его интерфейс на роутере |
 | POST | `/api/routers/<id>/wg-servers/<sid>/peers` | добавить пира `{name, allowed_ip?, persistent_keepalive?, use_preshared_key?}` |
+| POST | `/api/routers/<id>/wg-servers/<sid>/peer-configs` | добавить конфигурации клиентов `{configs: [{content, filename?}, ...]}` или `{content, filename?}` |
 | DELETE | `/api/routers/<id>/wg-servers/<sid>/peers/<pid>` | удалить пира |
 | GET | `/api/routers/<id>/wg-servers/<sid>/peers/<pid>/config` | скачать `.conf` пира |
 | GET | `/api/routers/<id>/wg-servers/<sid>/config` | скачать `.conf` сервера |

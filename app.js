@@ -281,6 +281,32 @@ function renderResult(results, notify = true) {
   }
 }
 
+function readFileText(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(file);
+  });
+}
+
+function splitClientConfigBlocks(text) {
+  const normalized = String(text || '').replace(/\r\n?/g, '\n');
+  const starts = [];
+  const re = /^\s*\[interface\]\s*$/gim;
+  let match;
+  while ((match = re.exec(normalized)) !== null) starts.push(match.index);
+  if (starts.length === 0) return normalized.trim() ? [normalized.trim()] : [];
+  const blocks = [];
+  for (let i = 0; i < starts.length; i += 1) {
+    const start = i === 0 ? 0 : starts[i];
+    const end = i + 1 < starts.length ? starts[i + 1] : normalized.length;
+    const block = normalized.slice(start, end).trim();
+    if (block) blocks.push(block);
+  }
+  return blocks;
+}
+
 function downloadBlob(content, filename, type = 'text/plain;charset=utf-8') {
   const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
@@ -763,7 +789,7 @@ function renderWgPeers(server) {
     } else {
       const note = document.createElement('span');
       note.className = 'hint';
-      note.textContent = 'Нет приватного ключа';
+      note.textContent = 'Нет приватного ключа — добавьте конфиг клиента ниже';
       actions.appendChild(note);
       actions.appendChild(document.createTextNode(' '));
     }
@@ -2554,7 +2580,7 @@ function bindForms() {
   });
 
   // Чтение выбранного файла конфигурации в поле текста
-  $('#wg-import-file').addEventListener('change', (event) => {
+  $('#wg-import-file').addEventListener('change', async (event) => {
     const file = event.target.files && event.target.files[0];
     if (!file) return;
     if (file.size > 256 * 1024) {
@@ -2562,17 +2588,73 @@ function bindForms() {
       event.target.value = '';
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      $('#wg-import-text').value = String(reader.result || '');
+    try {
+      $('#wg-import-text').value = await readFileText(file);
       const nameInput = $('#wg-import-display-name');
       if (!nameInput.value.trim()) {
         const stem = file.name.replace(/\.conf$/i, '').trim();
         if (stem) nameInput.value = stem.slice(0, 80);
       }
-    };
-    reader.onerror = () => showError('Не удалось прочитать файл конфигурации');
-    reader.readAsText(file);
+    } catch (err) {
+      showError('Не удалось прочитать файл конфигурации');
+    }
+  });
+
+  // Добавление конфигураций клиентов (одной или нескольких)
+  $('#wg-client-configs-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const routerId = state.selectedWgRouter;
+    const server = selectedWgServer();
+    if (!routerId || !server) return;
+    const fileInput = $('#wg-client-configs-files');
+    const files = Array.from(fileInput.files || []);
+    const configs = [];
+    try {
+      for (const file of files) {
+        if (file.size > 256 * 1024) {
+          showError(`Файл ${file.name} больше 256 КБ`);
+          return;
+        }
+        configs.push({ content: await readFileText(file), filename: file.name });
+      }
+    } catch (err) {
+      showError('Не удалось прочитать файлы конфигураций');
+      return;
+    }
+    const pasted = $('#wg-client-configs-text').value;
+    if (pasted.trim()) {
+      for (const block of splitClientConfigBlocks(pasted)) {
+        configs.push({ content: block, filename: '' });
+      }
+    }
+    if (configs.length === 0) {
+      showError('Выберите файлы конфигураций клиентов или вставьте текст .conf');
+      return;
+    }
+    try {
+      setBusy(true);
+      const data = await api(
+        `/api/routers/${encodeURIComponent(routerId)}/wg-servers/${encodeURIComponent(server.id)}/peer-configs`,
+        { method: 'POST', body: { configs } },
+      );
+      $('#wg-client-configs-text').value = '';
+      fileInput.value = '';
+      await refresh();
+      const lines = (data.results || []).map((item) => {
+        const action = item.action === 'added' ? 'добавлен' : 'обновлён';
+        const source = item.filename ? ` из ${item.filename}` : '';
+        return `Пир «${item.peer_name}» (${item.allowed_ip}) ${action}${source}.`;
+      });
+      renderResult([{
+        router_name: `Сервер «${server.display_name}» (${routerName(routerId)})`,
+        ok: true,
+        output: `${lines.join('\n')}\nПриватные ключи сохранены локально. Нажмите «Применить на роутере», если добавлялись новые пиры.`,
+      }]);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
   });
 
   // Создание WireGuard-сервера из конфигурации (.conf)

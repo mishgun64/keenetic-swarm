@@ -42,6 +42,7 @@ KEENETIC_UI_PASSWORD.
   POST   /api/routers/<id>/wg-servers/<sid>/settings  сохранить настройки сервера (локально)
   DELETE /api/routers/<id>/wg-servers/<sid>  удалить сервер и его интерфейс на роутере
   POST   /api/routers/<id>/wg-servers/<sid>/peers   добавить пира
+  POST   /api/routers/<id>/wg-servers/<sid>/peer-configs  добавить конфиги клиентов (.conf)
   DELETE /api/routers/<id>/wg-servers/<sid>/peers/<pid>
   GET    /api/routers/<id>/wg-servers/<sid>/peers/<pid>/config  скачать .conf пира
   GET    /api/routers/<id>/wg-servers/<sid>/config  скачать .conf сервера
@@ -1263,6 +1264,180 @@ def build_wg_server_from_config(router_id, data):
             }
         )
     return server
+
+
+def split_wg_client_config_items(data):
+    raw_items = data.get("configs")
+    items = []
+    if isinstance(raw_items, list):
+        for index, entry in enumerate(raw_items, 1):
+            if isinstance(entry, str):
+                items.append({"content": entry, "filename": f"config-{index}.conf"})
+            elif isinstance(entry, dict):
+                items.append(
+                    {
+                        "content": entry.get("content", entry.get("text")),
+                        "filename": entry.get("filename", ""),
+                    }
+                )
+            else:
+                raise ApiError(
+                    400,
+                    f"Элемент configs №{index} должен быть объектом с полем content",
+                )
+    else:
+        content = data.get("content")
+        if content is None:
+            content = data.get("text")
+        if content is not None:
+            items.append({"content": content, "filename": data.get("filename", "")})
+    if not items:
+        raise ApiError(400, "Не переданы конфигурации клиентов")
+    if len(items) > 100:
+        raise ApiError(400, "Слишком много конфигураций клиентов (максимум 100)")
+    normalized = []
+    for index, item in enumerate(items, 1):
+        content = item.get("content")
+        filename = str(item.get("filename") or "").strip()
+        label = filename or f"конфиг №{index}"
+        if not isinstance(content, str) or not content.strip():
+            raise ApiError(400, f"{label}: конфигурация пуста")
+        if len(content.encode("utf-8")) > MAX_CONF_BYTES:
+            raise ApiError(413, f"{label}: конфигурация слишком большая (максимум 256 КБ)")
+        normalized.append(
+            {"content": content, "filename": filename, "label": label}
+        )
+    return normalized
+
+
+def apply_wg_client_config(server, item, used_names, timestamp):
+    """Применяет клиентский .conf к серверу: обновляет пира или добавляет нового."""
+    label = item["label"]
+    sections = parse_wg_server_config_sections(item["content"])
+    interfaces = [s for s in sections if s["type"] == "interface"]
+    if not interfaces:
+        raise ApiError(400, f"{label}: в конфиге нет секции [Interface]")
+    if len(interfaces) > 1:
+        raise ApiError(400, f"{label}: в конфиге должна быть одна секция [Interface]")
+    peer_sections = [s for s in sections if s["type"] == "peer"]
+    if not peer_sections:
+        raise ApiError(400, f"{label}: в конфиге нет секции [Peer]")
+    if len(peer_sections) > 1:
+        raise ApiError(
+            400, f"{label}: ожидается одна секция [Peer] (конфиг клиента)"
+        )
+    iface = interfaces[0]["values"]
+    peer_values = peer_sections[0]["values"]
+
+    raw_private = iface.get("privatekey")
+    if not raw_private:
+        raise ApiError(400, f"{label}: в секции [Interface] нет параметра PrivateKey")
+    try:
+        private_raw, private_key = decode_wg_key(raw_private)
+    except ValueError:
+        raise ApiError(
+            400,
+            f"{label}: PrivateKey в секции [Interface] — некорректный base64-ключ (32 байта)",
+        )
+    peer_public = encode_wg_key(wg_public_key(private_raw))
+
+    raw_server_public = peer_values.get("publickey")
+    if not raw_server_public:
+        raise ApiError(400, f"{label}: в секции [Peer] нет параметра PublicKey")
+    try:
+        _, config_server_public = decode_wg_key(raw_server_public)
+    except ValueError:
+        raise ApiError(
+            400,
+            f"{label}: PublicKey в секции [Peer] — некорректный base64-ключ (32 байта)",
+        )
+    if config_server_public != server["public_key"]:
+        server_name = server.get("display_name") or server.get("name") or "WireGuard"
+        raise ApiError(
+            400,
+            f"{label}: PublicKey в [Peer] не совпадает с публичным ключом сервера «{server_name}»",
+        )
+
+    raw_address = iface.get("address")
+    if not raw_address:
+        raise ApiError(400, f"{label}: в секции [Interface] нет параметра Address")
+    ipv4_addresses = []
+    for address_item in split_csv(raw_address, "Address"):
+        try:
+            address_iface = ipaddress.ip_interface(address_item)
+        except ValueError:
+            raise ApiError(400, f"{label}: некорректный Address: {address_item}")
+        if address_iface.version == 4:
+            ipv4_addresses.append(address_iface.ip)
+    if not ipv4_addresses:
+        raise ApiError(400, f"{label}: в [Interface] Address нет IPv4-адреса")
+    if len(ipv4_addresses) > 1:
+        raise ApiError(
+            400,
+            f"{label}: поддерживается только один IPv4-адрес в [Interface] Address",
+        )
+    client_allowed_ip = f"{ipv4_addresses[0]}/32"
+
+    raw_psk = peer_values.get("presharedkey")
+    if raw_psk:
+        try:
+            _, preshared_key = decode_wg_key(raw_psk)
+        except ValueError:
+            raise ApiError(
+                400,
+                f"{label}: PresharedKey в секции [Peer] — некорректный base64-ключ (32 байта)",
+            )
+    else:
+        preshared_key = None
+
+    raw_keepalive = peer_values.get("persistentkeepalive")
+    keepalive = (
+        parse_keepalive(raw_keepalive, 25)
+        if raw_keepalive not in (None, "")
+        else None
+    )
+
+    existing = next(
+        (peer for peer in server["peers"] if peer.get("public_key") == peer_public),
+        None,
+    )
+    if existing is not None:
+        allowed_ip = normalize_peer_allowed_ip(
+            client_allowed_ip, server, skip_peer_id=existing.get("id")
+        )
+        existing["private_key"] = private_key
+        existing["allowed_ip"] = allowed_ip
+        if preshared_key is not None:
+            existing["preshared_key"] = preshared_key
+        if keepalive is not None:
+            existing["persistent_keepalive"] = keepalive
+        return existing, "updated"
+
+    allowed_ip = normalize_peer_allowed_ip(client_allowed_ip, server)
+    comment = ""
+    for section in [peer_sections[0], interfaces[0]]:
+        if section["comments"]:
+            comment = section["comments"][0]
+            break
+    filename = item["filename"]
+    stem = Path(filename).name
+    if stem.lower().endswith(".conf"):
+        stem = stem[:-5]
+    fallback = f"peer{len(server['peers']) + 1}"
+    base_name = comment or stem.strip() or fallback
+    peer_name = normalize_imported_peer_name(base_name, fallback, used_names)
+    peer = {
+        "id": uuid.uuid4().hex[:12],
+        "name": peer_name,
+        "allowed_ip": allowed_ip,
+        "private_key": private_key,
+        "public_key": peer_public,
+        "preshared_key": preshared_key or "",
+        "persistent_keepalive": keepalive if keepalive is not None else 25,
+        "created": timestamp,
+    }
+    server["peers"].append(peer)
+    return peer, "added"
 
 
 def add_peer_to_server(server, data):
@@ -4363,6 +4538,9 @@ class Handler(BaseHTTPRequestHandler):
         if action == "config" and len(tail) == 1 and method == "GET":
             self._download_wg_server_config(router_id, server_id)
             return
+        if action == "peer-configs" and len(tail) == 1 and method == "POST":
+            self._import_wg_peer_configs(router_id, server_id)
+            return
         if action == "peers":
             if len(tail) == 1 and method == "POST":
                 self._add_wg_peer(router_id, server_id)
@@ -4956,6 +5134,53 @@ class Handler(BaseHTTPRequestHandler):
     def _validate_peer_id(self, peer_id):
         if not ID_RE.match(peer_id or ""):
             raise ApiError(400, "Некорректный ID пира")
+
+    def _import_wg_peer_configs(self, router_id, server_id):
+        require_router(router_id)
+        data = self._read_json()
+        items = split_wg_client_config_items(data)
+        with STATE_LOCK:
+            servers = load_wg_servers(router_id)
+            server = find_wg_server(servers, server_id)
+            if server is None:
+                raise ApiError(404, "WireGuard-сервер не найден")
+            used_names = {
+                str(peer.get("name", "")).lower()
+                for peer in server.get("peers", [])
+                if peer.get("name")
+            }
+            timestamp = now_iso()
+            results = []
+            for item in items:
+                peer, action = apply_wg_client_config(
+                    server, item, used_names, timestamp
+                )
+                results.append(
+                    {
+                        "filename": item["filename"] or f"{peer['name']}.conf",
+                        "action": action,
+                        "peer_id": peer["id"],
+                        "peer_name": peer["name"],
+                        "allowed_ip": peer["allowed_ip"],
+                        "has_preshared_key": bool(peer.get("preshared_key")),
+                    }
+                )
+            server["updated"] = timestamp
+            server["dirty"] = True
+            save_wg_servers(router_id, servers)
+        log.info(
+            "Импортированы конфиги клиентов WireGuard (%d) для сервера «%s»",
+            len(results),
+            server.get("display_name") or server["name"],
+        )
+        self._json(
+            200,
+            {
+                "ok": True,
+                "server": public_wg_server(server),
+                "results": results,
+            },
+        )
 
     def _delete_wg_peer(self, router_id, server_id, peer_id):
         require_router(router_id)

@@ -171,15 +171,6 @@ h1 {
   font-weight: 500;
 }
 
-.subtitle {
-  margin: 2px 0 0;
-  color: var(--muted);
-  font-size: 12.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .theme-toggle {
   flex: 0 0 auto;
   display: inline-flex;
@@ -922,7 +913,6 @@ pre {
 /* ------------------------------ Адаптивность ------------------------------ */
 
 @media (max-width: 760px) {
-  .subtitle { display: none; }
   header { padding: 10px 0 8px; }
   h1 { font-size: 18px; }
   .brand-logo { width: 34px; height: 34px; border-radius: 10px; }

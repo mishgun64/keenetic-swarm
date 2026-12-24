@@ -1128,9 +1128,7 @@ function renderAmneziaClients() {
     const fwRequestBtn = document.createElement('button');
     fwRequestBtn.type = 'button';
     fwRequestBtn.className = 'small';
-    fwRequestBtn.textContent = firmwareVersion
-      ? 'Обновить прошивку'
-      : (firmwareUnknown ? 'Повторить запрос прошивки' : 'Запросить прошивку');
+    fwRequestBtn.textContent = 'Запросить прошивку';
     fwRequestBtn.title = 'Запросить у роутера текущую версию прошивки';
     fwRequestBtn.addEventListener('click', () => requestRouterFirmware(router.id));
     headerRight.appendChild(fwRequestBtn);

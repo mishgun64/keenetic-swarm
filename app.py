@@ -398,49 +398,37 @@ def _version_rank(value):
     return (len(parts), parts, candidate)
 
 
-def _firmware_version_from_object(obj):
-    if not isinstance(obj, dict):
-        return ""
+def _collect_version_strings(value, results):
+    """Рекурсивно собирает значения похожих на версию полей во всём ответе RCI."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in FIRMWARE_VERSION_KEYS and isinstance(item, (str, int, float)):
+                text = str(item).strip()
+                if text:
+                    results.append(text)
+            _collect_version_strings(item, results)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_version_strings(item, results)
+
+
+def rci_get_firmware_version(client):
+    """Возвращает строку версии прошивки роутера через RCI /rci/show/version.
+
+    Ищет версию по всем ключам release/version/firmware/sw_version/title в любой
+    вложенности ответа и выбирает наиболее полную запись (например 5.2.2
+    предпочтительнее 5.02).
+    """
+    data = client.get_json("/rci/show/version", timeout=RCI_TIMEOUT)
+    candidates = []
+    _collect_version_strings(data, candidates)
     best = ""
     best_rank = None
-    for key in FIRMWARE_VERSION_KEYS:
-        value = obj.get(key)
-        if not isinstance(value, (str, int, float)):
-            continue
-        text = str(value).strip()
-        if not text:
-            continue
+    for text in candidates:
         rank = _version_rank(text)
         if rank is not None and (best_rank is None or rank > best_rank):
             best_rank = rank
             best = rank[2]
-    return best
-
-
-def rci_get_firmware_version(client):
-    """Возвращает строку версии прошивки роутера через RCI /rci/show/version."""
-    data = client.get_json("/rci/show/version", timeout=RCI_TIMEOUT)
-    version_obj = None
-    if isinstance(data, dict):
-        show = data.get("show")
-        if isinstance(show, dict):
-            version_obj = show.get("version")
-        if version_obj is None:
-            version_obj = data.get("version")
-    if isinstance(version_obj, list):
-        items = [item for item in version_obj if isinstance(item, dict)]
-    elif isinstance(version_obj, dict):
-        items = [version_obj]
-    else:
-        items = []
-    best = ""
-    best_rank = None
-    for item in items:
-        value = _firmware_version_from_object(item)
-        rank = _version_rank(value)
-        if rank is not None and (best_rank is None or rank > best_rank):
-            best_rank = rank
-            best = value
     if best:
         return best
     # Последняя попытка — найти в ответе строку вида X.Y[.Z].

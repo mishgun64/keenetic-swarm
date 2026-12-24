@@ -333,6 +333,8 @@ h4 { margin: 0; font-size: 14px; font-weight: 600; }
 
 label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 5px;
   font-size: 12.5px;
   font-weight: 500;
@@ -370,6 +372,16 @@ input[type="datetime-local"] {
   min-width: 0;
   max-width: 100%;
   display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Safari на iOS рисует нативный date/time-виджет шире контейнера,
+   даже с width: 100% — убираем нативную обводку. */
+@supports (-webkit-touch-callout: none) {
+  input[type="datetime-local"] {
+    -webkit-appearance: none;
+    appearance: none;
+  }
 }
 
 select {

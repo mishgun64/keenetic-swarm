@@ -34,6 +34,7 @@ KEENETIC_UI_PASSWORD.
   GET    /api/state                          всё состояние (без секретов)
   POST   /api/routers                        добавить роутер {ip, name?, login, password}
   DELETE /api/routers/<id>                   удалить роутер
+  POST   /api/routers/<id>/firmware          запросить и закешировать версию прошивки роутера
   GET    /api/routers/<id>/wg-servers        список серверов роутера
   POST   /api/routers/<id>/wg-servers/generate  создать сервер генератором
   GET    /api/routers/<id>/wg-servers/<sid>  один сервер
@@ -130,6 +131,10 @@ MAX_BODY_BYTES = 512 * 1024
 MAX_CONF_BYTES = 256 * 1024
 RCI_TIMEOUT = 15
 RCI_SAVE_TIMEOUT = 35
+
+# Минимальная версия прошивки KeeneticOS, на которой разрешено
+# устанавливать конфиг AmneziaWG на роутер.
+AMNEZIA_MIN_FIRMWARE = (5, 2)
 
 CONF_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
 ID_RE = re.compile(r"^[0-9a-f]{12}$")
@@ -328,6 +333,11 @@ def public_router(router):
         "ip": router["ip"],
         "login": router.get("login", ""),
         "created": router.get("created", ""),
+        "firmware_version": router.get("firmware_version", ""),
+        "firmware_checked_at": router.get("firmware_checked_at", ""),
+        "firmware_supported": firmware_supports_amnezia(
+            router.get("firmware_version", "")
+        ),
     }
 
 
@@ -345,6 +355,118 @@ def require_router(router_id):
     if router is None:
         raise ApiError(404, "Роутер не найден")
     return router
+
+
+def parse_firmware_version(value):
+    """Преобразует строку вида «5.2», «5.2.0», «4.1.4» в кортеж чисел.
+
+    Возвращает None, если из строки не удалось извлечь ни одной версии.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    match = re.search(r"\d+(?:\.\d+){1,3}", raw)
+    if not match:
+        return None
+    numbers = [int(part) for part in match.group(0).split(".")]
+    while len(numbers) < 3:
+        numbers.append(0)
+    return tuple(numbers[:3])
+
+
+def firmware_supports_amnezia(value):
+    """True — прошивка не ниже минимальной для AmneziaWG.
+
+    False — прошивка ниже минимальной, None — версию не удалось определить.
+    """
+    version = parse_firmware_version(value)
+    if version is None:
+        return None
+    return version >= AMNEZIA_MIN_FIRMWARE
+
+
+def _firmware_version_from_object(obj):
+    if not isinstance(obj, dict):
+        return ""
+    for key in ("release", "version", "firmware", "sw_version"):
+        value = obj.get(key)
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def rci_get_firmware_version(client):
+    """Возвращает строку версии прошивки роутера через RCI /rci/show/version."""
+    data = client.get_json("/rci/show/version", timeout=RCI_TIMEOUT)
+    version_obj = None
+    if isinstance(data, dict):
+        show = data.get("show")
+        if isinstance(show, dict):
+            version_obj = show.get("version")
+        if version_obj is None:
+            version_obj = data.get("version")
+    if isinstance(version_obj, list):
+        for item in version_obj:
+            if _firmware_version_from_object(item):
+                version_obj = item
+                break
+        else:
+            version_obj = None
+    version = _firmware_version_from_object(version_obj)
+    if version:
+        return version
+    # Последняя попытка — найти в ответе первую строку вида X.Y[.Z].
+    match = re.search(r"(\d+(?:\.\d+){1,3})", json.dumps(data, ensure_ascii=False))
+    return match.group(1) if match else ""
+
+
+def save_router_firmware(router, version):
+    """Кеширует версию прошивки в объект роутера и в routers.json."""
+    timestamp = now_iso()
+    router["firmware_version"] = version
+    router["firmware_checked_at"] = timestamp
+    with STATE_LOCK:
+        routers = load_routers()
+        changed = False
+        for item in routers:
+            if item.get("id") == router["id"]:
+                item["firmware_version"] = version
+                item["firmware_checked_at"] = timestamp
+                changed = True
+                break
+        if changed:
+            save_routers(routers)
+
+
+def ensure_router_firmware_for_amnezia(router, client=None):
+    """Проверяет версию прошивки перед установкой конфига AmneziaWG.
+
+    Возвращает строку версии, если установка разрешена. Поднимает RciError,
+    если прошивка ниже AMNEZIA_MIN_FIRMWARE или версию не удалось определить.
+    """
+    version = str(router.get("firmware_version") or "").strip()
+    if not version:
+        client = client or RciClient(router)
+        try:
+            version = rci_get_firmware_version(client)
+        except RciError as exc:
+            raise RciError(
+                "Не удалось получить версию прошивки роутера: " + str(exc)
+            )
+        if version:
+            save_router_firmware(router, version)
+    supported = firmware_supports_amnezia(version)
+    if supported is False:
+        raise RciError(
+            f"Прошивка роутера {version} ниже 5.2 — установка конфигурации "
+            "AmneziaWG запрещена. Обновите прошивку роутера."
+        )
+    if supported is None:
+        raise RciError(
+            "Не удалось определить версию прошивки роутера — установка "
+            "конфигурации AmneziaWG отменена."
+        )
+    return version
 
 
 #------------------------------------WireGuard: ключи и конфиги------------------------------------
@@ -3224,6 +3346,8 @@ def apply_amnezia_to_router(
         output.append(rci_save_config(client))
         return stored_iface, "\n".join(output)
 
+    ensure_router_firmware_for_amnezia(router, client=client)
+
     to_delete = set(matching)
     if stored_iface:
         to_delete.add(stored_iface)
@@ -3925,6 +4049,9 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 3 and method == "DELETE":
                 self._delete_router(router_id)
                 return
+            if len(parts) == 4 and parts[3] == "firmware" and method == "POST":
+                self._get_router_firmware(router_id)
+                return
             if len(parts) >= 4 and parts[3] == "wg-servers":
                 self._route_wg_servers(method, router_id, parts[4:])
                 return
@@ -4372,6 +4499,30 @@ class Handler(BaseHTTPRequestHandler):
 
         log.info("Удалён роутер %s (%s)", target.get("name") or target["ip"], target["ip"])
         self._json(200, {"ok": True})
+
+    def _get_router_firmware(self, router_id):
+        if not ID_RE.match(router_id or ""):
+            raise ApiError(400, "Некорректный ID роутера")
+        router = require_router(router_id)
+        with OP_LOCK:
+            try:
+                version = rci_get_firmware_version(RciClient(router))
+            except RciError as exc:
+                raise ApiError(502, f"Не удалось получить версию прошивки: {exc}")
+        save_router_firmware(router, version)
+        log.info(
+            "Роутер %s: версия прошивки %s",
+            router.get("name") or router["ip"],
+            version or "не определена",
+        )
+        self._json(
+            200,
+            {
+                "router": public_router(router),
+                "firmware_version": version,
+                "firmware_supported": firmware_supports_amnezia(version),
+            },
+        )
 
     #------------------------------------WireGuard-серверы------------------------------------
 

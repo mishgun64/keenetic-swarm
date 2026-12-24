@@ -349,6 +349,64 @@ function restoreActiveTab() {
 
 //------------------------------------Роутеры------------------------------------
 
+function renderFirmwareCell(cell, router) {
+  cell.innerHTML = '';
+  const version = router.firmware_version || '';
+  if (!version) {
+    cell.textContent = 'неизвестна';
+    return;
+  }
+  const code = document.createElement('code');
+  code.textContent = version;
+  if (router.firmware_checked_at) {
+    code.title = `Проверено: ${formatDate(router.firmware_checked_at)}`;
+  }
+  cell.appendChild(code);
+  cell.appendChild(document.createTextNode(' '));
+  const badge = document.createElement('span');
+  if (router.firmware_supported === false) {
+    badge.className = 'badge err';
+    badge.textContent = 'ниже 5.2';
+  } else if (router.firmware_supported === true) {
+    badge.className = 'badge ok';
+    badge.textContent = '>= 5.2';
+  } else {
+    badge.className = 'badge';
+    badge.textContent = 'версия не определена';
+  }
+  cell.appendChild(badge);
+}
+
+async function requestRouterFirmware(routerId) {
+  const router = state.routers.find((r) => r.id === routerId);
+  let result = null;
+  try {
+    setBusy(true);
+    const data = await api(`/api/routers/${encodeURIComponent(routerId)}/firmware`, {
+      method: 'POST',
+    });
+    if (data.router) {
+      const idx = state.routers.findIndex((r) => r.id === routerId);
+      if (idx >= 0) state.routers[idx] = data.router;
+      else state.routers.push(data.router);
+    }
+    const version = data.firmware_version || 'не удалось определить';
+    result = {
+      router_name: `Роутер ${router ? router.name : routerId}`,
+      ok: data.firmware_supported !== false,
+      output: `Версия прошивки: ${version}${data.firmware_supported === false ? ' — ниже 5.2, установка конфигурации AmneziaWG запрещена' : ''}`,
+    };
+  } catch (err) {
+    showError(err.message);
+    return;
+  } finally {
+    setBusy(false);
+  }
+  renderRouters();
+  renderAmneziaClients();
+  renderResult([result]);
+}
+
 function renderRouters() {
   const tbody = $('#routers-table tbody');
   tbody.innerHTML = '';
@@ -362,7 +420,16 @@ function renderRouters() {
       <td><code>${escapeHtml(router.ip)}</code></td>
       <td>${escapeHtml(router.login)}</td>
       <td>${escapeHtml(formatDate(router.created))}</td>
+      <td class="firmware-cell"></td>
       <td class="actions"></td>`;
+    renderFirmwareCell(tr.querySelector('.firmware-cell'), router);
+    const actionsCell = tr.querySelector('.actions');
+    const fwBtn = document.createElement('button');
+    fwBtn.type = 'button';
+    fwBtn.className = 'small';
+    fwBtn.textContent = 'Запросить прошивку';
+    fwBtn.addEventListener('click', () => requestRouterFirmware(router.id));
+    actionsCell.appendChild(fwBtn);
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'danger small';
@@ -379,7 +446,7 @@ function renderRouters() {
         setBusy(false);
       }
     });
-    tr.querySelector('.actions').appendChild(delBtn);
+    actionsCell.appendChild(delBtn);
     tbody.appendChild(tr);
   }
 }
@@ -1037,6 +1104,11 @@ function renderAmneziaClients() {
     const card = document.createElement('section');
     card.className = 'card amnezia-card';
 
+    const firmwareVersion = router.firmware_version || '';
+    const firmwareCheckedAt = router.firmware_checked_at || '';
+    const firmwareUnknown = !firmwareVersion && !!firmwareCheckedAt;
+    const firmwareBlocked = router.firmware_supported === false;
+
     const header = document.createElement('div');
     header.className = 'section-head';
     const titleWrap = document.createElement('div');
@@ -1045,11 +1117,23 @@ function renderAmneziaClients() {
     const connectionText = profile.connection_name
       ? ` · подключение: <strong>${escapeHtml(profile.connection_name)}</strong> · активный конфиг: ${activeSlotLabel}`
       : ` · активный конфиг: ${activeSlotLabel}`;
-    titleWrap.innerHTML = `<h2>${escapeHtml(router.name)}</h2><p class="hint"><code>${escapeHtml(router.ip)}</code>${connectionText}</p>`;
+    const fwHint = firmwareVersion
+      ? ` · прошивка <strong>${escapeHtml(firmwareVersion)}</strong>${firmwareBlocked ? ' <span class="badge err">ниже 5.2</span>' : ''}`
+      : (firmwareUnknown ? ' · прошивка не определена' : ' · прошивка не проверена');
+    titleWrap.innerHTML = `<h2>${escapeHtml(router.name)}</h2><p class="hint"><code>${escapeHtml(router.ip)}</code>${connectionText}${fwHint}</p>`;
     header.appendChild(titleWrap);
 
     const headerRight = document.createElement('div');
     headerRight.className = 'toggle-wrap';
+    const fwRequestBtn = document.createElement('button');
+    fwRequestBtn.type = 'button';
+    fwRequestBtn.className = 'small';
+    fwRequestBtn.textContent = firmwareVersion
+      ? 'Обновить прошивку'
+      : (firmwareUnknown ? 'Повторить запрос прошивки' : 'Запросить прошивку');
+    fwRequestBtn.title = 'Запросить у роутера текущую версию прошивки';
+    fwRequestBtn.addEventListener('click', () => requestRouterFirmware(router.id));
+    headerRight.appendChild(fwRequestBtn);
     const badge = document.createElement('span');
     badge.className = `badge ${profile.enabled ? 'ok' : ''}`;
     badge.textContent = profile.enabled ? 'Включён' : 'Выключен';
@@ -1063,7 +1147,13 @@ function renderAmneziaClients() {
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.checked = Boolean(profile.enabled);
-    toggle.disabled = !profile.config_uploaded && !profile.enabled;
+    toggle.disabled = (firmwareBlocked && !profile.enabled)
+      || (!profile.config_uploaded && !profile.enabled);
+    if (firmwareBlocked) {
+      toggleLabel.title = profile.enabled
+        ? 'Деактивировать подключение на роутере'
+        : 'Прошивка роутера ниже 5.2 — установка конфигурации AmneziaWG запрещена';
+    }
     toggle.addEventListener('change', async () => {
       const next = toggle.checked;
       const actionText = next ? 'включить' : 'деактивировать';
@@ -1095,6 +1185,14 @@ function renderAmneziaClients() {
     header.appendChild(headerRight);
     card.appendChild(header);
 
+    if (firmwareBlocked) {
+      const warn = document.createElement('p');
+      warn.className = 'hint';
+      warn.style.color = 'var(--err)';
+      warn.textContent = `Прошивка роутера ${firmwareVersion} ниже 5.2 — установка конфигурации AmneziaWG запрещена. Обновите прошивку роутера.`;
+      card.appendChild(warn);
+    }
+
     // Конфиги пира: основной и резервный
     const configBlock = document.createElement('div');
     configBlock.className = 'domain-route-block';
@@ -1119,8 +1217,10 @@ function renderAmneziaClients() {
     switchBtn.textContent = targetSlot === 'backup'
       ? 'Переключить на резервный конфиг'
       : 'Переключить обратно на основной конфиг';
-    switchBtn.disabled = !targetConfig.config_uploaded;
-    if (!targetConfig.config_uploaded) {
+    switchBtn.disabled = firmwareBlocked || !targetConfig.config_uploaded;
+    if (firmwareBlocked) {
+      switchBtn.title = 'Прошивка роутера ниже 5.2 — установка конфигурации AmneziaWG запрещена';
+    } else if (!targetConfig.config_uploaded) {
       switchBtn.title = `Сначала задайте ${targetSlotLabel} конфиг`;
     }
     switchBtn.addEventListener('click', async () => {
@@ -1147,8 +1247,10 @@ function renderAmneziaClients() {
       `Отложенное переключение на ${targetSlotLabel} конфиг`,
       'Запланировать переключение',
     );
-    switchSchedule.button.disabled = !targetConfig.config_uploaded;
-    if (!targetConfig.config_uploaded) {
+    switchSchedule.button.disabled = firmwareBlocked || !targetConfig.config_uploaded;
+    if (firmwareBlocked) {
+      switchSchedule.button.title = 'Прошивка роутера ниже 5.2 — установка конфигурации AmneziaWG запрещена';
+    } else if (!targetConfig.config_uploaded) {
       switchSchedule.button.title = `Сначала задайте ${targetSlotLabel} конфиг`;
     }
     switchSchedule.button.addEventListener('click', () => {
@@ -1237,7 +1339,7 @@ function renderAmneziaClients() {
       applyConfigBtn.type = 'button';
       applyConfigBtn.className = slotDef.key === activeSlot ? 'primary-action' : 'secondary';
       applyConfigBtn.textContent = 'Выбрать конфиг и применить';
-      applyConfigBtn.disabled = state.amneziaPeerOptions.length === 0;
+      applyConfigBtn.disabled = firmwareBlocked || state.amneziaPeerOptions.length === 0;
       applyConfigBtn.addEventListener('click', async () => {
         const value = select.value;
         if (!value || value === '__current__') {

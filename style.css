@@ -365,7 +365,12 @@ input::placeholder, textarea::placeholder { color: color-mix(in srgb, var(--mute
 input[readonly] { opacity: 0.72; }
 input[type="file"] { padding: 5px; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 16px; height: 16px; }
-input[type="datetime-local"] { min-width: 0; }
+input[type="datetime-local"] {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  display: block;
+}
 
 select {
   appearance: none;
@@ -534,7 +539,7 @@ label.checkbox-label input { width: auto; box-shadow: none; flex: 0 0 auto; }
 /* ------------------------------ Инфо и статусы ------------------------------ */
 
 .server-info { margin-bottom: 8px; }
-.server-info p { margin: 0 0 8px; word-break: break-all; }
+.server-info p { margin: 0 0 8px; overflow-wrap: break-word; }
 
 .badge-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
 
@@ -596,7 +601,7 @@ label.checkbox-label input { width: auto; box-shadow: none; flex: 0 0 auto; }
   letter-spacing: 0.04em;
   display: block;
 }
-.status-item .value { font-weight: 600; word-break: break-word; }
+.status-item .value { font-weight: 600; overflow-wrap: break-word; }
 
 .warning-list {
   margin: 8px 0 0;
@@ -652,7 +657,7 @@ label.checkbox-label input { width: auto; box-shadow: none; flex: 0 0 auto; }
 }
 
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
-th, td { padding: 9px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+th, td { padding: 9px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; white-space: nowrap; }
 th {
   color: var(--muted);
   font-weight: 600;
@@ -665,7 +670,7 @@ th {
 tbody tr { transition: background-color 0.12s ease; }
 tbody tr:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 tbody tr:last-child td { border-bottom: 0; }
-td code { font-size: 12px; word-break: break-all; }
+td code { font-size: 12px; white-space: nowrap; word-break: normal; overflow-wrap: normal; }
 td.actions { white-space: nowrap; }
 td.actions button + button { margin-left: 8px; }
 
@@ -699,7 +704,7 @@ pre {
   font-size: 12px;
   line-height: 1.55;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: break-word;
 }
 
 /* ------------------------------ Результат ------------------------------ */
@@ -792,7 +797,7 @@ pre {
   font-size: 13.5px;
   box-shadow: var(--shadow-lg);
   animation: toast-in 0.22s ease;
-  word-break: break-word;
+  overflow-wrap: break-word;
 }
 .toast.ok { border-left-color: var(--ok); }
 .toast.err { border-left-color: var(--err); }
@@ -911,16 +916,16 @@ pre {
   gap: 8px;
   margin: 8px 0;
 }
-.inline-form label { min-width: 160px; gap: 3px; }
+.inline-form label { min-width: 160px; max-width: 100%; gap: 3px; }
 /* Кнопка в инлайн-форме переносит текст только по словам и не сжимается
    до ширины одной буквы; на узком экране она целиком уходит на новую строку. */
 .inline-form button { flex: 0 0 auto; max-width: 100%; }
 
 .allowed-ips-input { min-width: 260px; }
-.client-name-cell code { word-break: break-all; }
+.client-name-cell code { white-space: nowrap; word-break: normal; overflow-wrap: normal; }
 
 .schedule-row { margin-top: 10px; }
-.schedule-row label { min-width: 230px; }
+.schedule-row label { min-width: 230px; max-width: 100%; }
 
 /* ------------------------------ Скроллбары ------------------------------ */
 
@@ -953,6 +958,9 @@ pre {
   .grid-form { grid-template-columns: 1fr; }
   .checkbox-grid { grid-template-columns: 1fr; }
   .section-head { flex-direction: column; align-items: stretch; }
+  .inline-form label,
+  .schedule-row label { min-width: 0; width: 100%; flex: 1 1 100%; }
+  .inline-form > * { max-width: 100%; }
   .toast-container { right: 10px; bottom: 10px; }
 }
 

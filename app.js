@@ -526,8 +526,8 @@ function resetWgGenerator(server) {
   $('#wg-gen-address').value = server?.address || nextWgDefaultAddress(servers);
   $('#wg-gen-port').value = server?.listen_port || port;
   $('#wg-gen-endpoint').value = server?.endpoint || '';
-  $('#wg-gen-dns').value = server?.dns || '1.1.1.1';
-  $('#wg-gen-allowed').value = server?.allowed_ips || '0.0.0.0/0, ::/0';
+  $('#wg-gen-dns').value = server?.dns || '';
+  $('#wg-gen-allowed').value = server?.allowed_ips || '0.0.0.0/0';
 }
 
 function selectedWgRouterServers() {

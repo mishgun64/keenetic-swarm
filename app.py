@@ -711,7 +711,7 @@ def normalize_wg_dns(value):
 def normalize_wg_allowed_ips(value):
     items = split_csv(value, "AllowedIPs", max_items=64)
     if not items:
-        items = ["0.0.0.0/0", "::/0"]
+        items = ["0.0.0.0/0"]
     result = []
     for item in items:
         try:

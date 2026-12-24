@@ -458,13 +458,6 @@ function renderRouters() {
     fwBtn.textContent = 'Запросить прошивку';
     fwBtn.addEventListener('click', () => requestRouterFirmware(router.id));
     actionsCell.appendChild(fwBtn);
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'secondary small';
-    editBtn.textContent = 'Изменить';
-    editBtn.addEventListener('click', () => startWgPeerEdit(peer));
-    actions.appendChild(editBtn);
-    actions.appendChild(document.createTextNode(' '));
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
@@ -842,6 +835,14 @@ function renderWgPeers(server) {
       actions.appendChild(note);
       actions.appendChild(document.createTextNode(' '));
     }
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'secondary small';
+    editBtn.textContent = 'Изменить';
+    editBtn.addEventListener('click', () => startWgPeerEdit(peer));
+    actions.appendChild(editBtn);
+    actions.appendChild(document.createTextNode(' '));
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';

@@ -26,6 +26,7 @@ const state = {
   editingGroupId: null,
   wgGeneratorOpen: false,
   wgCreateMode: 'generate',
+  editingWgPeerId: null,
   currentWgServer: null,
   openDomainLists: new Set(),
 };
@@ -457,6 +458,14 @@ function renderRouters() {
     fwBtn.textContent = 'Запросить прошивку';
     fwBtn.addEventListener('click', () => requestRouterFirmware(router.id));
     actionsCell.appendChild(fwBtn);
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'secondary small';
+    editBtn.textContent = 'Изменить';
+    editBtn.addEventListener('click', () => startWgPeerEdit(peer));
+    actions.appendChild(editBtn);
+    actions.appendChild(document.createTextNode(' '));
+
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'danger small';
@@ -567,6 +576,43 @@ function selectedWgServer() {
   return servers.find((server) => server.id === state.selectedWgServerId) || null;
 }
 
+function resetWgPeerForm() {
+  const form = $('#wg-peer-form');
+  if (!form) return;
+  state.editingWgPeerId = null;
+  form.reset();
+  $('#wg-peer-name').value = '';
+  $('#wg-peer-allowed-ip').value = '';
+  $('#wg-peer-keepalive').value = '25';
+  $('#wg-peer-psk').checked = true;
+  $('#wg-peer-submit').textContent = 'Добавить пира';
+  $('#wg-peer-cancel').classList.add('hidden');
+  $('#wg-peer-psk-label').textContent = 'PresharedKey (сгенерировать)';
+  const hint = $('#wg-peer-edit-hint');
+  if (hint) {
+    hint.textContent = '';
+    hint.classList.add('hidden');
+  }
+}
+
+function startWgPeerEdit(peer) {
+  state.editingWgPeerId = peer.id;
+  $('#wg-peer-name').value = peer.name;
+  $('#wg-peer-allowed-ip').value = peer.allowed_ip;
+  $('#wg-peer-keepalive').value = peer.persistent_keepalive ?? 25;
+  $('#wg-peer-psk').checked = Boolean(peer.has_preshared_key);
+  $('#wg-peer-submit').textContent = 'Сохранить пира';
+  $('#wg-peer-cancel').classList.remove('hidden');
+  $('#wg-peer-psk-label').textContent = 'PresharedKey (если не было — будет сгенерирован)';
+  const hint = $('#wg-peer-edit-hint');
+  if (hint) {
+    hint.textContent = `Редактирование пира «${peer.name}» (${peer.allowed_ip}).`;
+    hint.classList.remove('hidden');
+  }
+  $('#wg-peer-form').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('#wg-peer-name').focus();
+}
+
 function resetWgImportForm() {
   $('#wg-import-display-name').value = '';
   $('#wg-import-endpoint').value = '';
@@ -596,6 +642,7 @@ function openWgGenerator() {
   state.wgCreateMode = 'generate';
   resetWgGenerator(null);
   resetWgImportForm();
+  resetWgPeerForm();
   renderWgTab();
   $('#wg-generator-wrap').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -634,6 +681,7 @@ function renderWgTab() {
         state.selectedWgServerId = null;
         state.wgGeneratorOpen = false;
         state.currentWgServer = null;
+        resetWgPeerForm();
         renderWgTab();
       }
     });
@@ -675,6 +723,7 @@ function renderWgTab() {
       state.selectedWgServerId = item.id;
       state.wgGeneratorOpen = false;
       state.currentWgServer = null;
+      resetWgPeerForm();
       renderWgTab();
     });
     serverList.appendChild(btn);
@@ -806,6 +855,7 @@ function renderWgPeers(server) {
           `${base}/peers/${encodeURIComponent(peer.id)}`,
           { method: 'DELETE' },
         );
+        if (state.editingWgPeerId === peer.id) resetWgPeerForm();
         await refresh();
         renderResult([{
           router_name: `Пир ${peer.name}`,
@@ -2814,7 +2864,7 @@ function bindForms() {
     }
   });
 
-  // Добавить пира
+  // Добавить или изменить пира
   $('#wg-peer-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const routerId = state.selectedWgRouter;
@@ -2826,25 +2876,40 @@ function bindForms() {
       persistent_keepalive: $('#wg-peer-keepalive').value.trim(),
       use_preshared_key: $('#wg-peer-psk').checked,
     };
+    const editingPeerId = state.editingWgPeerId;
     try {
       setBusy(true);
-      const data = await api(
-        `/api/routers/${encodeURIComponent(routerId)}/wg-servers/${encodeURIComponent(server.id)}/peers`,
-        { method: 'POST', body: payload },
-      );
-      event.target.reset();
-      await refresh();
-      renderResult([{
-        router_name: `Пир ${data.peer?.name || payload.name}`,
-        ok: true,
-        output: `Пир добавлен: AllowedIP ${data.peer?.allowed_ip || '—'}, PublicKey ${data.peer?.public_key || '—'}. Не забудьте нажать «Применить на роутере».`,
-      }]);
+      const base = `/api/routers/${encodeURIComponent(routerId)}/wg-servers/${encodeURIComponent(server.id)}/peers`;
+      if (editingPeerId) {
+        const data = await api(
+          `${base}/${encodeURIComponent(editingPeerId)}/settings`,
+          { method: 'POST', body: payload },
+        );
+        resetWgPeerForm();
+        await refresh();
+        renderResult([{
+          router_name: `Пир ${data.peer?.name || payload.name}`,
+          ok: true,
+          output: `Пир обновлён: AllowedIP ${data.peer?.allowed_ip || '—'}, PublicKey ${data.peer?.public_key || '—'}. Не забудьте нажать «Применить на роутере».`,
+        }]);
+      } else {
+        const data = await api(base, { method: 'POST', body: payload });
+        resetWgPeerForm();
+        await refresh();
+        renderResult([{
+          router_name: `Пир ${data.peer?.name || payload.name}`,
+          ok: true,
+          output: `Пир добавлен: AllowedIP ${data.peer?.allowed_ip || '—'}, PublicKey ${data.peer?.public_key || '—'}. Не забудьте нажать «Применить на роутере».`,
+        }]);
+      }
     } catch (err) {
       showError(err.message);
     } finally {
       setBusy(false);
     }
   });
+
+  $('#wg-peer-cancel').addEventListener('click', resetWgPeerForm);
 
   // Клиенты AmneziaWG: обновить список пиров
   $('#amnezia-peers-refresh').addEventListener('click', async () => {

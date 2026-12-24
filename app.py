@@ -42,6 +42,7 @@ KEENETIC_UI_PASSWORD.
   POST   /api/routers/<id>/wg-servers/<sid>/settings  сохранить настройки сервера (локально)
   DELETE /api/routers/<id>/wg-servers/<sid>  удалить сервер и его интерфейс на роутере
   POST   /api/routers/<id>/wg-servers/<sid>/peers   добавить пира
+  POST   /api/routers/<id>/wg-servers/<sid>/peers/<pid>/settings  изменить пира
   POST   /api/routers/<id>/wg-servers/<sid>/peer-configs  добавить конфиги клиентов (.conf)
   DELETE /api/routers/<id>/wg-servers/<sid>/peers/<pid>
   GET    /api/routers/<id>/wg-servers/<sid>/peers/<pid>/config  скачать .conf пира
@@ -1438,6 +1439,62 @@ def apply_wg_client_config(server, item, used_names, timestamp):
     }
     server["peers"].append(peer)
     return peer, "added"
+
+
+def update_peer_in_server(server, peer, data):
+    name = peer["name"]
+    if "name" in data:
+        name = normalize_label(data.get("name"), "имя пира", max_len=64)
+        if any(
+            other.get("id") != peer.get("id")
+            and other.get("name", "").lower() == name.lower()
+            for other in server["peers"]
+        ):
+            raise ApiError(409, f"Пир с именем «{name}» уже существует")
+
+    allowed_ip = peer["allowed_ip"]
+    if "allowed_ip" in data:
+        raw_allowed = str(data.get("allowed_ip") or "").strip()
+        if raw_allowed:
+            allowed_ip = normalize_peer_allowed_ip(
+                raw_allowed, server, skip_peer_id=peer.get("id")
+            )
+
+    keepalive = peer.get("persistent_keepalive", 25)
+    if "persistent_keepalive" in data:
+        keepalive = parse_keepalive(data.get("persistent_keepalive"), keepalive)
+
+    if "preshared_key" in data:
+        raw_psk = data.get("preshared_key")
+        if raw_psk in (None, ""):
+            preshared_key = ""
+        else:
+            try:
+                _, preshared_key = decode_wg_key(raw_psk)
+            except ValueError:
+                raise ApiError(
+                    400, "PresharedKey — некорректный base64-ключ (32 байта)"
+                )
+    elif "use_preshared_key" in data:
+        use_psk = data.get("use_preshared_key")
+        if not isinstance(use_psk, bool):
+            raise ApiError(400, "use_preshared_key должен быть true или false")
+        if not use_psk:
+            preshared_key = ""
+        elif peer.get("preshared_key"):
+            preshared_key = peer["preshared_key"]
+        else:
+            preshared_key = encode_wg_key(os.urandom(32))
+    else:
+        preshared_key = peer.get("preshared_key", "")
+
+    peer["name"] = name
+    peer["allowed_ip"] = allowed_ip
+    peer["persistent_keepalive"] = keepalive
+    peer["preshared_key"] = preshared_key
+    server["updated"] = now_iso()
+    server["dirty"] = True
+    return peer
 
 
 def add_peer_to_server(server, data):
@@ -4548,6 +4605,9 @@ class Handler(BaseHTTPRequestHandler):
             if len(tail) == 2 and method == "DELETE":
                 self._delete_wg_peer(router_id, server_id, tail[1])
                 return
+            if len(tail) == 3 and tail[2] == "settings" and method == "POST":
+                self._update_wg_peer(router_id, server_id, tail[1])
+                return
             if len(tail) == 3 and tail[2] == "config" and method == "GET":
                 self._download_wg_peer_config(router_id, server_id, tail[1])
                 return
@@ -5181,6 +5241,28 @@ class Handler(BaseHTTPRequestHandler):
                 "results": results,
             },
         )
+
+    def _update_wg_peer(self, router_id, server_id, peer_id):
+        require_router(router_id)
+        self._validate_peer_id(peer_id)
+        data = self._read_json()
+        with STATE_LOCK:
+            servers = load_wg_servers(router_id)
+            server = find_wg_server(servers, server_id)
+            if server is None:
+                raise ApiError(404, "WireGuard-сервер не найден")
+            peer = find_peer(server, peer_id)
+            if peer is None:
+                raise ApiError(404, "Пир не найден")
+            peer = update_peer_in_server(server, peer, data)
+            save_wg_servers(router_id, servers)
+        log.info(
+            "Сохранены настройки пира %s (%s) сервера «%s»",
+            peer["name"],
+            peer["allowed_ip"],
+            server.get("display_name") or server["name"],
+        )
+        self._json(200, {"peer": public_peer(peer), "server": public_wg_server(server)})
 
     def _delete_wg_peer(self, router_id, server_id, peer_id):
         require_router(router_id)

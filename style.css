@@ -405,9 +405,12 @@ button {
   cursor: pointer;
   /* Не используем nowrap: длинные подписи кнопок («Переключить на резервный
      конфиг», «Выбрать конфиг и применить») на узких экранах вылезают за
-     пределы карточки. У вкладок и подвкладок переносы запрещены отдельно. */
+     пределы карточки. Переносим только по пробелам: overflow-wrap: anywhere
+     разрешал рвать слова посередине («Переключ/ить») и позволял flex-элементам
+     сжиматься до ширины одной буквы. У вкладок и подвкладок nowrap отдельно. */
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  text-wrap: balance;
   box-shadow: var(--shadow-sm);
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.06s ease, box-shadow 0.15s ease;
 }
@@ -512,7 +515,7 @@ label.checkbox-label input { width: auto; box-shadow: none; flex: 0 0 auto; }
 .router-chip strong,
 .router-chip span {
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .router-chip span { color: var(--muted); font-size: 12px; font-weight: 400; }
 .router-chip:hover {
@@ -909,9 +912,9 @@ pre {
   margin: 8px 0;
 }
 .inline-form label { min-width: 160px; gap: 3px; }
-/* Кнопка в инлайн-форме может ужаться и перенести текст, чтобы не
-   выталкивать форму за границы экрана на узких мобильных окнах. */
-.inline-form button { flex: 0 1 auto; min-width: 0; }
+/* Кнопка в инлайн-форме переносит текст только по словам и не сжимается
+   до ширины одной буквы; на узком экране она целиком уходит на новую строку. */
+.inline-form button { flex: 0 0 auto; max-width: 100%; }
 
 .allowed-ips-input { min-width: 260px; }
 .client-name-cell code { word-break: break-all; }

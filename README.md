@@ -18,6 +18,11 @@ pip-зависимостей (только stdlib), упакованный в Do
     подбирается автоматически и в веб-интерфейсе не показывается;
   - генератор нового сервера (название, Address, ListenPort, Endpoint,
     DNS, AllowedIPs) с генерацией ключей Curve25519/X25519 локально на control_node;
+  - создание сервера из готовой конфигурации `.conf` (файлом или вставкой
+    текста): разбираются `[Interface]` (PrivateKey, Address, ListenPort) и
+    секции `[Peer]` (PublicKey, PresharedKey, AllowedIPs, комментарий как имя
+    пира); для импортированных пиров приватный ключ неизвестен, поэтому их
+    клиентские `.conf`/QR-код не выгружаются, но сервер применяется на роутере;
   - управление пирами: добавление (авто-выделение IP из сети сервера,
     PresharedKey, PersistentKeepalive), удаление, таблица пиров;
   - скачивание `.conf` пира и сервера, QR-код клиентского подключения;
@@ -178,6 +183,7 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | POST | `/api/routers/<id>/firmware` | запросить у роутера версию прошивки (RCI `show version`), версия кешируется в роутере |
 | GET | `/api/routers/<id>/wg-servers` | список WireGuard-серверов роутера |
 | POST | `/api/routers/<id>/wg-servers/generate` | создать сервер генератором `{display_name, address, listen_port, endpoint, dns?, allowed_ips?}` |
+| POST | `/api/routers/<id>/wg-servers/import` | создать сервер из конфигурации `.conf` `{content, display_name?, filename?, endpoint, dns?, allowed_ips?}` |
 | GET | `/api/routers/<id>/wg-servers/<sid>` | получить сервер |
 | POST | `/api/routers/<id>/wg-servers/<sid>/settings` | сохранить настройки сервера локально, включая `display_name` |
 | DELETE | `/api/routers/<id>/wg-servers/<sid>` | удалить сервер и его интерфейс на роутере |

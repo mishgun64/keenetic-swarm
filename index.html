@@ -131,7 +131,11 @@
 
           <div id="wg-generator-wrap">
             <h3 id="wg-generator-title">Генератор WireGuard-сервера</h3>
-            <p class="hint">Создаёт новый сервер с новой парой ключей. Настройки и пиры сохраняются локально и отправляются на роутер только по кнопке «Применить». Существующие интерфейсы на роутере не удаляются: для нового сервера автоматически подбирается свободный интерфейс.</p>
+            <p class="hint">Создаёт новый сервер с новой парой ключей или импортирует готовую конфигурацию сервера (.conf) файлом либо вставкой текста. Настройки и пиры сохраняются локально и отправляются на роутер только по кнопке «Применить». Существующие интерфейсы на роутере не удаляются: для нового сервера автоматически подбирается свободный интерфейс.</p>
+            <div class="mode-switch">
+              <button type="button" id="wg-mode-generate" class="secondary small mode-toggle active">Генератор</button>
+              <button type="button" id="wg-mode-import" class="secondary small mode-toggle">Из конфигурации</button>
+            </div>
             <form id="wg-generate-form" class="grid-form">
               <label>Название сервера (отображается в интерфейсе)
                 <input id="wg-gen-display-name" value="WireGuard" placeholder="Например, Домашний VPN" required autocomplete="off">
@@ -152,8 +156,33 @@
                 <input id="wg-gen-allowed" value="0.0.0.0/0" required autocomplete="off">
               </label>
               <button type="submit" id="wg-gen-submit">Создать сервер</button>
-              <button type="button" id="wg-gen-cancel" class="secondary hidden">Отмена</button>
             </form>
+            <form id="wg-import-form" class="grid-form hidden">
+              <label>Название сервера (отображается в интерфейсе)
+                <input id="wg-import-display-name" placeholder="Например, Домашний VPN" autocomplete="off">
+              </label>
+              <label>Endpoint для клиентов
+                <input id="wg-import-endpoint" placeholder="vpn.example.com:51820" required autocomplete="off">
+              </label>
+              <label>DNS для клиентов (необязательно)
+                <input id="wg-import-dns" placeholder="1.1.1.1" autocomplete="off">
+              </label>
+              <label>AllowedIPs клиентов
+                <input id="wg-import-allowed" value="0.0.0.0/0" required autocomplete="off">
+              </label>
+              <label>Файл конфигурации сервера (.conf)
+                <input id="wg-import-file" type="file" accept=".conf,.txt,text/plain" autocomplete="off">
+              </label>
+              <label class="full-width">Текст конфигурации сервера (.conf)
+                <textarea id="wg-import-text" class="key-textarea wg-import-textarea" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.8.0.1/24&#10;ListenPort = 51820&#10;&#10;[Peer]&#10;PublicKey = ...&#10;AllowedIPs = 10.8.0.2/32" spellcheck="false"></textarea>
+              </label>
+              <div class="actions-row full-width">
+                <button type="submit" id="wg-import-submit">Создать сервер из конфигурации</button>
+              </div>
+            </form>
+            <div class="actions-row">
+              <button type="button" id="wg-gen-cancel" class="secondary hidden">Отмена</button>
+            </div>
           </div>
 
           <div id="wg-server-view" class="hidden">

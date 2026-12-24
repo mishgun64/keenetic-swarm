@@ -25,6 +25,7 @@ const state = {
   selectedWgServerId: null,
   editingGroupId: null,
   wgGeneratorOpen: false,
+  wgCreateMode: 'generate',
   currentWgServer: null,
   openDomainLists: new Set(),
 };
@@ -540,10 +541,35 @@ function selectedWgServer() {
   return servers.find((server) => server.id === state.selectedWgServerId) || null;
 }
 
+function resetWgImportForm() {
+  $('#wg-import-display-name').value = '';
+  $('#wg-import-endpoint').value = '';
+  $('#wg-import-dns').value = '';
+  $('#wg-import-allowed').value = '0.0.0.0/0';
+  $('#wg-import-text').value = '';
+  $('#wg-import-file').value = '';
+}
+
+function updateWgGeneratorModeUI() {
+  const importMode = state.wgCreateMode === 'import';
+  const servers = selectedWgRouterServers();
+  $('#wg-generate-form').classList.toggle('hidden', importMode);
+  $('#wg-import-form').classList.toggle('hidden', !importMode);
+  $('#wg-mode-generate').classList.toggle('active', !importMode);
+  $('#wg-mode-import').classList.toggle('active', importMode);
+  $('#wg-generator-title').textContent = importMode
+    ? 'WireGuard-сервер из конфигурации'
+    : (servers.length ? 'Новый WireGuard-сервер' : 'Генератор WireGuard-сервера');
+  $('#wg-gen-submit').textContent = 'Создать сервер';
+  $('#wg-gen-cancel').classList.toggle('hidden', servers.length === 0);
+}
+
 function openWgGenerator() {
   state.wgGeneratorOpen = true;
   state.currentWgServer = null;
+  state.wgCreateMode = 'generate';
   resetWgGenerator(null);
+  resetWgImportForm();
   renderWgTab();
   $('#wg-generator-wrap').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -551,6 +577,7 @@ function openWgGenerator() {
 function closeWgGenerator() {
   state.wgGeneratorOpen = false;
   state.currentWgServer = null;
+  state.wgCreateMode = 'generate';
   renderWgTab();
 }
 
@@ -630,16 +657,14 @@ function renderWgTab() {
   if (state.wgGeneratorOpen || !server) {
     $('#wg-server-view').classList.add('hidden');
     $('#wg-generator-wrap').classList.remove('hidden');
-    $('#wg-generator-title').textContent = servers.length
-      ? 'Новый WireGuard-сервер'
-      : 'Генератор WireGuard-сервера';
-    $('#wg-gen-submit').textContent = 'Создать сервер';
-    $('#wg-gen-cancel').classList.toggle('hidden', servers.length === 0);
     const generatorKey = `new:${state.selectedWgRouter}`;
     if (state.currentWgServer !== generatorKey) {
+      state.wgCreateMode = 'generate';
       resetWgGenerator(null);
+      resetWgImportForm();
       state.currentWgServer = generatorKey;
     }
+    updateWgGeneratorModeUI();
     if (servers.length === 0) {
       const badge = document.createElement('span');
       badge.className = 'badge warn';
@@ -700,40 +725,48 @@ function renderWgPeers(server) {
       <td class="actions"></td>`;
     const actions = tr.querySelector('.actions');
 
-    const qrBtn = document.createElement('button');
-    qrBtn.type = 'button';
-    qrBtn.className = 'secondary small';
-    qrBtn.textContent = 'QR-код';
-    qrBtn.addEventListener('click', async () => {
-      try {
-        setBusy(true);
-        const text = await api(`${base}/peers/${encodeURIComponent(peer.id)}/config`);
-        openQrCode(text, `${peer.name}`, server.display_name);
-      } catch (err) {
-        showError(err.message);
-      } finally {
-        setBusy(false);
-      }
-    });
-    actions.appendChild(qrBtn);
-    actions.appendChild(document.createTextNode(' '));
+    if (peer.has_private_key !== false) {
+      const qrBtn = document.createElement('button');
+      qrBtn.type = 'button';
+      qrBtn.className = 'secondary small';
+      qrBtn.textContent = 'QR-код';
+      qrBtn.addEventListener('click', async () => {
+        try {
+          setBusy(true);
+          const text = await api(`${base}/peers/${encodeURIComponent(peer.id)}/config`);
+          openQrCode(text, `${peer.name}`, server.display_name);
+        } catch (err) {
+          showError(err.message);
+        } finally {
+          setBusy(false);
+        }
+      });
+      actions.appendChild(qrBtn);
+      actions.appendChild(document.createTextNode(' '));
 
-    const downloadBtn = document.createElement('button');
-    downloadBtn.type = 'button';
-    downloadBtn.className = 'secondary small';
-    downloadBtn.textContent = 'Скачать .conf';
-    downloadBtn.addEventListener('click', async () => {
-      try {
-        await downloadFromApi(
-          `${base}/peers/${encodeURIComponent(peer.id)}/config`,
-          `${peer.name}.conf`,
-        );
-      } catch (err) {
-        showError(err.message);
-      }
-    });
-    actions.appendChild(downloadBtn);
-    actions.appendChild(document.createTextNode(' '));
+      const downloadBtn = document.createElement('button');
+      downloadBtn.type = 'button';
+      downloadBtn.className = 'secondary small';
+      downloadBtn.textContent = 'Скачать .conf';
+      downloadBtn.addEventListener('click', async () => {
+        try {
+          await downloadFromApi(
+            `${base}/peers/${encodeURIComponent(peer.id)}/config`,
+            `${peer.name}.conf`,
+          );
+        } catch (err) {
+          showError(err.message);
+        }
+      });
+      actions.appendChild(downloadBtn);
+      actions.appendChild(document.createTextNode(' '));
+    } else {
+      const note = document.createElement('span');
+      note.className = 'hint';
+      note.textContent = 'Нет приватного ключа';
+      actions.appendChild(note);
+      actions.appendChild(document.createTextNode(' '));
+    }
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
@@ -2502,6 +2535,84 @@ function bindForms() {
         router_name: `Сервер «${data.server?.display_name || payload.display_name}» (${routerName(routerId)})`,
         ok: true,
         output: 'Сервер создан локально. Добавьте пиров и нажмите «Применить на роутере», чтобы отправить настройки на роутер.',
+      }]);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  // Режим создания WireGuard-сервера: генератор / из конфигурации
+  $('#wg-mode-generate').addEventListener('click', () => {
+    state.wgCreateMode = 'generate';
+    updateWgGeneratorModeUI();
+  });
+  $('#wg-mode-import').addEventListener('click', () => {
+    state.wgCreateMode = 'import';
+    updateWgGeneratorModeUI();
+  });
+
+  // Чтение выбранного файла конфигурации в поле текста
+  $('#wg-import-file').addEventListener('change', (event) => {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    if (file.size > 256 * 1024) {
+      showError('Файл конфигурации больше 256 КБ');
+      event.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      $('#wg-import-text').value = String(reader.result || '');
+      const nameInput = $('#wg-import-display-name');
+      if (!nameInput.value.trim()) {
+        const stem = file.name.replace(/\.conf$/i, '').trim();
+        if (stem) nameInput.value = stem.slice(0, 80);
+      }
+    };
+    reader.onerror = () => showError('Не удалось прочитать файл конфигурации');
+    reader.readAsText(file);
+  });
+
+  // Создание WireGuard-сервера из конфигурации (.conf)
+  $('#wg-import-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const routerId = state.selectedWgRouter;
+    if (!routerId) {
+      showError('Сначала выберите роутер');
+      return;
+    }
+    const content = $('#wg-import-text').value;
+    if (!content.trim()) {
+      showError('Загрузите файл конфигурации или вставьте текст .conf');
+      return;
+    }
+    const fileInput = $('#wg-import-file');
+    const filename = fileInput.files && fileInput.files[0] ? fileInput.files[0].name : '';
+    const payload = {
+      display_name: $('#wg-import-display-name').value.trim(),
+      endpoint: $('#wg-import-endpoint').value.trim(),
+      dns: $('#wg-import-dns').value.trim(),
+      allowed_ips: $('#wg-import-allowed').value.trim(),
+      content,
+      filename,
+    };
+    try {
+      setBusy(true);
+      const data = await api(`/api/routers/${encodeURIComponent(routerId)}/wg-servers/import`, {
+        method: 'POST',
+        body: payload,
+      });
+      state.selectedWgServerId = data.server?.id || null;
+      state.wgGeneratorOpen = false;
+      state.currentWgServer = null;
+      state.wgCreateMode = 'generate';
+      await refresh();
+      renderResult([{
+        router_name: `Сервер «${data.server?.display_name || payload.display_name || 'WireGuard'}» (${routerName(routerId)})`,
+        ok: true,
+        output: `Сервер создан из конфигурации локально (пиров: ${data.server?.peers?.length || 0}). Проверьте настройки и нажмите «Применить на роутере», чтобы отправить их на роутер.`,
       }]);
     } catch (err) {
       showError(err.message);

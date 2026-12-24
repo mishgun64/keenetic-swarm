@@ -37,6 +37,7 @@ KEENETIC_UI_PASSWORD.
   POST   /api/routers/<id>/firmware          запросить и закешировать версию прошивки роутера
   GET    /api/routers/<id>/wg-servers        список серверов роутера
   POST   /api/routers/<id>/wg-servers/generate  создать сервер генератором
+  POST   /api/routers/<id>/wg-servers/import    создать сервер из конфигурации (.conf)
   GET    /api/routers/<id>/wg-servers/<sid>  один сервер
   POST   /api/routers/<id>/wg-servers/<sid>/settings  сохранить настройки сервера (локально)
   DELETE /api/routers/<id>/wg-servers/<sid>  удалить сервер и его интерфейс на роутере
@@ -867,6 +868,7 @@ def public_peer(peer):
         "allowed_ip": peer.get("allowed_ip", ""),
         "public_key": peer.get("public_key", ""),
         "has_preshared_key": bool(peer.get("preshared_key")),
+        "has_private_key": bool(peer.get("private_key")),
         "persistent_keepalive": peer.get("persistent_keepalive", 25),
         "created": peer.get("created", ""),
     }
@@ -1061,6 +1063,206 @@ def build_wg_server(router_id, data, existing=None):
         }
     )
     return updated
+
+
+def parse_wg_server_config_sections(text):
+    """Разбирает .conf WireGuard, сохраняя комментарии как имена пиров."""
+    sections = []
+    current = None
+    pending_comments = []
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section_type = line[1:-1].strip().lower()
+            comments = []
+            if section_type == "peer" and pending_comments:
+                comments = pending_comments
+            pending_comments = []
+            current = {"type": section_type, "values": {}, "comments": comments}
+            sections.append(current)
+            continue
+        if current is None:
+            if line[0] in "#;" and line[1:].strip():
+                pending_comments.append(line[1:].strip())
+            continue
+        if line[0] in "#;":
+            comment = line[1:].strip()
+            if not comment:
+                continue
+            if not current["values"]:
+                current["comments"].append(comment)
+            else:
+                pending_comments.append(comment)
+            continue
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip().lower()
+        value = value.strip()
+        if key in ("address", "allowedips", "dns") and current["values"].get(key):
+            current["values"][key] = f"{current['values'][key]}, {value}"
+        else:
+            current["values"][key] = value
+    return sections
+
+
+def normalize_imported_peer_name(comment, fallback, used_names):
+    base = re.sub(r"[\x00-\x1f\x7f]+", " ", str(comment or ""))
+    base = re.sub(r"\s+", " ", base).strip()
+    if not base:
+        base = fallback
+    base = base[:64].strip() or fallback
+    if base.lower() not in used_names:
+        used_names.add(base.lower())
+        return base
+    number = 2
+    while True:
+        suffix = f"-{number}"
+        candidate = (base[: 64 - len(suffix)] + suffix).strip()
+        if candidate.lower() not in used_names:
+            used_names.add(candidate.lower())
+            return candidate
+        number += 1
+
+
+def build_wg_server_from_config(router_id, data):
+    content = data.get("content")
+    if content is None:
+        content = data.get("text")
+    if not isinstance(content, str) or not content.strip():
+        raise ApiError(400, "Конфигурация пуста")
+    if len(content.encode("utf-8")) > MAX_CONF_BYTES:
+        raise ApiError(413, "Конфигурация слишком большая (максимум 256 КБ)")
+
+    sections = parse_wg_server_config_sections(content)
+    interfaces = [s for s in sections if s["type"] == "interface"]
+    if not interfaces:
+        raise ApiError(400, "В конфиге нет секции [Interface]")
+    if len(interfaces) > 1:
+        raise ApiError(400, "В конфиге должна быть одна секция [Interface]")
+    iface = interfaces[0]["values"]
+
+    raw_private = iface.get("privatekey")
+    if not raw_private:
+        raise ApiError(400, "В секции [Interface] нет параметра PrivateKey")
+    try:
+        private_raw, private_key = decode_wg_key(raw_private)
+    except ValueError:
+        raise ApiError(
+            400, "PrivateKey в секции [Interface] — некорректный base64-ключ (32 байта)"
+        )
+    public_key = encode_wg_key(wg_public_key(private_raw))
+
+    raw_address = iface.get("address")
+    if not raw_address:
+        raise ApiError(400, "В секции [Interface] нет параметра Address")
+    ipv4_addresses = []
+    for item in split_csv(raw_address, "Address"):
+        try:
+            address_iface = ipaddress.ip_interface(item)
+        except ValueError:
+            raise ApiError(400, f"Некорректный Address в конфиге: {item}")
+        if address_iface.version == 4:
+            ipv4_addresses.append(str(address_iface))
+    if not ipv4_addresses:
+        raise ApiError(400, "В [Interface] Address нет IPv4-адреса")
+    if len(ipv4_addresses) > 1:
+        raise ApiError(400, "Поддерживается только один IPv4-адрес в [Interface] Address")
+    address = normalize_server_address(ipv4_addresses[0])
+    listen_port = normalize_listen_port(iface.get("listenport"))
+
+    raw_display = data.get("display_name")
+    if raw_display in (None, ""):
+        filename = str(data.get("filename") or "").strip()
+        stem = Path(filename).name
+        if stem.lower().endswith(".conf"):
+            stem = stem[:-5]
+        raw_display = stem or "WireGuard"
+    display_name = normalize_label(raw_display, "название сервера", max_len=80)
+    endpoint = normalize_endpoint(data.get("endpoint"))
+    dns = normalize_wg_dns(data.get("dns"))
+    allowed_ips = normalize_wg_allowed_ips(data.get("allowed_ips"))
+
+    timestamp = now_iso()
+    server = {
+        "id": uuid.uuid4().hex[:12],
+        "router_id": router_id,
+        "display_name": display_name,
+        "name": normalize_interface_name(data.get("name"), "Wireguard0"),
+        "address": address,
+        "listen_port": listen_port,
+        "endpoint": endpoint,
+        "dns": dns,
+        "allowed_ips": allowed_ips,
+        "private_key": private_key,
+        "public_key": public_key,
+        "peers": [],
+        "created": timestamp,
+        "updated": timestamp,
+        "applied_at": "",
+        "applied_interface_id": "",
+        "applied_peer_keys": [],
+        "dirty": True,
+    }
+
+    used_names = set()
+    peer_sections = [s for s in sections if s["type"] == "peer"]
+    for index, section in enumerate(peer_sections, 1):
+        values = section["values"]
+        raw_public = values.get("publickey")
+        if not raw_public:
+            raise ApiError(400, f"В секции [Peer] №{index} нет параметра PublicKey")
+        try:
+            _, peer_public = decode_wg_key(raw_public)
+        except ValueError:
+            raise ApiError(
+                400, f"Пир №{index}: PublicKey — некорректный base64-ключ (32 байта)"
+            )
+        if any(peer["public_key"] == peer_public for peer in server["peers"]):
+            raise ApiError(
+                400, f"Пир №{index}: PublicKey уже встречается в конфигурации"
+            )
+        raw_psk = values.get("presharedkey")
+        if raw_psk:
+            try:
+                _, preshared_key = decode_wg_key(raw_psk)
+            except ValueError:
+                raise ApiError(
+                    400, f"Пир №{index}: PresharedKey — некорректный base64-ключ (32 байта)"
+                )
+        else:
+            preshared_key = ""
+
+        raw_allowed = values.get("allowedips")
+        allowed_items = split_csv(raw_allowed, "AllowedIPs") if raw_allowed else []
+        if len(allowed_items) > 1:
+            raise ApiError(
+                400,
+                f"Пир №{index}: поддерживается только один AllowedIP (IPv4 /32) в секции [Peer]",
+            )
+        allowed_ip = normalize_peer_allowed_ip(
+            allowed_items[0] if allowed_items else "", server
+        )
+        keepalive = parse_keepalive(values.get("persistentkeepalive"), 25)
+        comment = section["comments"][0] if section["comments"] else ""
+        peer_name = normalize_imported_peer_name(
+            comment, f"peer{index}", used_names
+        )
+        server["peers"].append(
+            {
+                "id": uuid.uuid4().hex[:12],
+                "name": peer_name,
+                "allowed_ip": allowed_ip,
+                "private_key": "",
+                "public_key": peer_public,
+                "preshared_key": preshared_key,
+                "persistent_keepalive": keepalive,
+                "created": timestamp,
+            }
+        )
+    return server
 
 
 def add_peer_to_server(server, data):
@@ -4137,6 +4339,9 @@ class Handler(BaseHTTPRequestHandler):
         if rest[0] == "generate" and len(rest) == 1 and method == "POST":
             self._generate_wg_server(router_id)
             return
+        if rest[0] == "import" and len(rest) == 1 and method == "POST":
+            self._import_wg_server(router_id)
+            return
         server_id = rest[0]
         if not ID_RE.match(server_id or ""):
             raise ApiError(400, "Некорректный ID WireGuard-сервера")
@@ -4613,6 +4818,39 @@ class Handler(BaseHTTPRequestHandler):
         )
         self._json(201, {"server": public_wg_server(server)})
 
+    def _import_wg_server(self, router_id):
+        require_router(router_id)
+        data = self._read_json()
+        with STATE_LOCK:
+            servers = load_wg_servers(router_id)
+            server = build_wg_server_from_config(router_id, data)
+            display_name = server["display_name"]
+            if any(
+                (item.get("display_name") or "").lower() == display_name.lower()
+                for item in servers
+            ):
+                raise ApiError(
+                    409,
+                    f"WireGuard-сервер с названием «{display_name}» уже существует у этого роутера",
+                )
+            conflict = find_wg_server_network_conflict(servers, server["address"])
+            if conflict is not None:
+                other, network, other_network = conflict
+                other_name = other.get("display_name") or other.get("name") or "?"
+                raise ApiError(
+                    409,
+                    f"Сеть {network} пересекается с сетью {other_network} "
+                    f"сервера «{other_name}» этого роутера. Укажите другой Address сервера.",
+                )
+            servers.append(server)
+            save_wg_servers(router_id, servers)
+        log.info(
+            "Импортирован WireGuard-сервер «%s» из конфигурации для роутера %s",
+            server["display_name"],
+            router_id,
+        )
+        self._json(201, {"server": public_wg_server(server)})
+
     def _update_wg_server(self, router_id, server_id):
         require_router(router_id)
         data = self._read_json()
@@ -4751,6 +4989,12 @@ class Handler(BaseHTTPRequestHandler):
             peer = find_peer(server, peer_id)
             if peer is None:
                 raise ApiError(404, "Пир не найден")
+            if not peer.get("private_key"):
+                raise ApiError(
+                    400,
+                    "Приватный ключ пира неизвестен: пир импортирован из "
+                    "конфигурации сервера. Добавьте нового пира, чтобы скачать его .conf.",
+                )
             content = build_peer_client_conf(server, peer)
         filename = f"{safe_filename(peer['name'], 'peer')}.conf"
         self._send(

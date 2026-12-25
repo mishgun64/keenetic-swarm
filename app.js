@@ -24,6 +24,7 @@ const state = {
   selectedAmneziaRouter: null,
   selectedWgServerId: null,
   editingGroupId: null,
+  editingRouterId: null,
   wgGeneratorOpen: false,
   wgCreateMode: 'generate',
   editingWgPeerId: null,
@@ -405,6 +406,51 @@ function renderFirmwareCell(cell, router) {
   cell.appendChild(badge);
 }
 
+function resetRouterForm() {
+  state.editingRouterId = null;
+  const form = $('#router-form');
+  if (form) form.reset();
+  const password = $('#router-password');
+  if (password) {
+    password.required = true;
+    password.placeholder = '';
+  }
+  const title = $('#router-form-title');
+  if (title) title.textContent = 'Роутеры';
+  const hint = $('#router-form-hint');
+  if (hint) {
+    hint.textContent = '';
+    hint.classList.add('hidden');
+  }
+  const submit = $('#router-submit');
+  if (submit) submit.textContent = 'Добавить роутер';
+  const cancel = $('#router-cancel-edit');
+  if (cancel) cancel.classList.add('hidden');
+}
+
+function startRouterEdit(router) {
+  state.editingRouterId = router.id;
+  $('#router-ip').value = router.ip || '';
+  $('#router-name').value = router.name || '';
+  $('#router-login').value = router.login || '';
+  const password = $('#router-password');
+  password.value = '';
+  password.required = false;
+  password.placeholder = 'оставьте пустым, чтобы не менять';
+  const title = $('#router-form-title');
+  if (title) title.textContent = 'Редактирование роутера';
+  const hint = $('#router-form-hint');
+  if (hint) {
+    hint.textContent = `Изменение роутера ${router.name} (${router.ip}). Пароль можно не указывать, чтобы оставить текущий.`;
+    hint.classList.remove('hidden');
+  }
+  const submit = $('#router-submit');
+  if (submit) submit.textContent = 'Сохранить роутер';
+  const cancel = $('#router-cancel-edit');
+  if (cancel) cancel.classList.remove('hidden');
+  $('#router-form').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 async function requestRouterFirmware(routerId) {
   const router = state.routers.find((r) => r.id === routerId);
   let result = null;
@@ -452,6 +498,13 @@ function renderRouters() {
       <td class="actions"></td>`;
     renderFirmwareCell(tr.querySelector('.firmware-cell'), router);
     const actionsCell = tr.querySelector('.actions');
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'small secondary';
+    editBtn.textContent = 'Изменить';
+    editBtn.addEventListener('click', () => startRouterEdit(router));
+    actionsCell.appendChild(editBtn);
+
     const fwBtn = document.createElement('button');
     fwBtn.type = 'button';
     fwBtn.className = 'small';
@@ -468,6 +521,7 @@ function renderRouters() {
       try {
         setBusy(true);
         await api(`/api/routers/${encodeURIComponent(router.id)}`, { method: 'DELETE' });
+        if (state.editingRouterId === router.id) resetRouterForm();
         await refresh();
       } catch (err) {
         showError(err.message);
@@ -2544,6 +2598,9 @@ async function refresh() {
   if (state.selectedAmneziaRouter && !state.routers.some((r) => r.id === state.selectedAmneziaRouter)) {
     state.selectedAmneziaRouter = null;
   }
+  if (state.editingRouterId && !state.routers.some((r) => r.id === state.editingRouterId)) {
+    resetRouterForm();
+  }
   if (state.editingGroupId && !state.groups.some((g) => g.id === state.editingGroupId)) {
     state.editingGroupId = null;
   }
@@ -2566,6 +2623,7 @@ function bindForms() {
   // Роутер
   $('#router-form').addEventListener('submit', async (event) => {
     event.preventDefault();
+    const editingId = state.editingRouterId;
     const payload = {
       ip: $('#router-ip').value.trim(),
       name: $('#router-name').value.trim(),
@@ -2574,8 +2632,12 @@ function bindForms() {
     };
     try {
       setBusy(true);
-      await api('/api/routers', { method: 'POST', body: payload });
-      event.target.reset();
+      if (editingId) {
+        await api(`/api/routers/${encodeURIComponent(editingId)}`, { method: 'POST', body: payload });
+      } else {
+        await api('/api/routers', { method: 'POST', body: payload });
+      }
+      resetRouterForm();
       await refresh();
     } catch (err) {
       showError(err.message);
@@ -2583,6 +2645,7 @@ function bindForms() {
       setBusy(false);
     }
   });
+  $('#router-cancel-edit').addEventListener('click', () => resetRouterForm());
 
   // Генератор WireGuard-сервера
   $('#wg-generate-form').addEventListener('submit', async (event) => {

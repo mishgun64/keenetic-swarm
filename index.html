@@ -74,7 +74,8 @@
     <!-- ============================= Роутеры ============================= -->
     <section id="tab-routers" class="tab-panel active">
       <section class="card">
-        <h2>Роутеры</h2>
+        <h2 id="router-form-title">Роутеры</h2>
+        <p id="router-form-hint" class="hint hidden"></p>
         <form id="router-form" class="grid-form">
           <label>IP роутера
             <input id="router-ip" name="ip" placeholder="192.168.2.1" required autocomplete="off">
@@ -88,7 +89,8 @@
           <label>Пароль администратора
             <input id="router-password" name="password" type="password" required autocomplete="new-password">
           </label>
-          <button type="submit">Добавить роутер</button>
+          <button type="submit" id="router-submit">Добавить роутер</button>
+          <button type="button" id="router-cancel-edit" class="secondary hidden">Отмена</button>
         </form>
         <div class="table-wrap">
           <table id="routers-table">

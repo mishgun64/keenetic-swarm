@@ -33,6 +33,7 @@ KEENETIC_UI_PASSWORD.
   GET    /healthz                            200 OK (Docker HEALTHCHECK, без auth)
   GET    /api/state                          всё состояние (без секретов)
   POST   /api/routers                        добавить роутер {ip, name?, login, password}
+  POST   /api/routers/<id>                   изменить роутер {ip, name?, login, password?}
   DELETE /api/routers/<id>                   удалить роутер
   POST   /api/routers/<id>/firmware          запросить и закешировать версию прошивки роутера
   GET    /api/routers/<id>/wg-servers        список серверов роутера
@@ -4525,6 +4526,9 @@ class Handler(BaseHTTPRequestHandler):
         # /api/routers/<rid>/...
         if len(parts) >= 3 and parts[0] == "api" and parts[1] == "routers":
             router_id = parts[2]
+            if len(parts) == 3 and method == "POST":
+                self._update_router(router_id)
+                return
             if len(parts) == 3 and method == "DELETE":
                 self._delete_router(router_id)
                 return
@@ -4937,6 +4941,47 @@ class Handler(BaseHTTPRequestHandler):
             save_routers(routers)
         log.info("Добавлен роутер %s (%s)", name, ip)
         self._json(201, {"router": public_router(router)})
+
+    def _update_router(self, router_id):
+        if not ID_RE.match(router_id or ""):
+            raise ApiError(400, "Некорректный ID роутера")
+        data = self._read_json()
+        raw_ip = str(data.get("ip") or "").strip()
+        try:
+            parsed_ip = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            raise ApiError(400, "Укажите корректный IP-адрес роутера, например 192.168.2.1")
+        if parsed_ip.version != 4:
+            raise ApiError(400, "Поддерживается только IPv4-адрес роутера")
+        ip = str(parsed_ip)
+
+        login = str(data.get("login") or "").strip()
+        if not login:
+            raise ApiError(400, "Укажите логин администратора роутера")
+        password = data.get("password")
+        if password is not None and not isinstance(password, str):
+            raise ApiError(400, "Некорректный пароль администратора роутера")
+        if len(login) > 128 or (isinstance(password, str) and len(password) > 256):
+            raise ApiError(400, "Слишком длинный логин или пароль")
+
+        name = normalize_label(data.get("name"), "имя роутера", max_len=80, default=ip)
+
+        with STATE_LOCK:
+            routers = load_routers()
+            target = next((r for r in routers if r["id"] == router_id), None)
+            if target is None:
+                raise ApiError(404, "Роутер не найден")
+            if any(r["ip"] == ip and r["id"] != router_id for r in routers):
+                raise ApiError(409, f"Роутер с IP {ip} уже добавлен")
+            target["name"] = name
+            target["ip"] = ip
+            target["url"] = f"http://{ip}"
+            target["login"] = login
+            if isinstance(password, str) and password != "":
+                target["password"] = password
+            save_routers(routers)
+        log.info("Изменён роутер %s (%s)", name, ip)
+        self._json(200, {"router": public_router(target)})
 
     def _delete_router(self, router_id):
         if not ID_RE.match(router_id or ""):

@@ -112,7 +112,7 @@ code {
 }
 
 .topbar-inner {
-  max-width: 1100px;
+  max-width: 1440px;
   margin: 0 auto;
 }
 
@@ -263,7 +263,7 @@ body.busy .busy-bar { opacity: 1; }
 /* ------------------------------ Раскладка ------------------------------ */
 
 main {
-  max-width: 1100px;
+  max-width: 1440px;
   margin: 20px auto 0;
   display: grid;
   gap: 16px;

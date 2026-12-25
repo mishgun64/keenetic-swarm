@@ -22,6 +22,7 @@ const state = {
   dohOptions: [],
   selectedWgRouter: null,
   selectedAmneziaRouter: null,
+  selectedAwgServerId: null,
   selectedWgServerId: null,
   editingGroupId: null,
   editingRouterId: null,
@@ -2208,14 +2209,37 @@ function renderAwgServers() {
   const list = $('#awg-servers-list');
   if (!list) return;
   list.innerHTML = '';
+  const picker = $('#awg-server-picker');
+  if (picker) picker.innerHTML = '';
   if (state.awgServers.length === 0) {
+    if (picker) picker.classList.add('hidden');
     const p = document.createElement('section');
     p.className = 'card';
     p.innerHTML = '<p class="empty">Удалённые VPN-серверы AmneziaWG 3.1 ещё не добавлены.</p>';
     list.appendChild(p);
     return;
   }
+  if (picker) picker.classList.remove('hidden');
+  if (!state.selectedAwgServerId || !state.awgServers.some((s) => s.id === state.selectedAwgServerId)) {
+    state.selectedAwgServerId = state.awgServers[0].id;
+  }
+  if (picker) {
+    for (const item of state.awgServers) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `router-chip${item.id === state.selectedAwgServerId ? ' active' : ''}`;
+      btn.innerHTML = `<strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.host)}:${escapeHtml(String(item.port))}</span>`;
+      btn.addEventListener('click', () => {
+        if (state.selectedAwgServerId !== item.id) {
+          state.selectedAwgServerId = item.id;
+          renderAwgServers();
+        }
+      });
+      picker.appendChild(btn);
+    }
+  }
   for (const server of state.awgServers) {
+    if (server.id !== state.selectedAwgServerId) continue;
     const card = document.createElement('section');
     card.className = 'card';
     const header = document.createElement('div');
@@ -2263,6 +2287,7 @@ function renderAwgServers() {
         setBusy(true);
         await api(`/api/awg-servers/${encodeURIComponent(server.id)}`, { method: 'DELETE' });
         delete state.awgServerStates[server.id];
+        if (state.selectedAwgServerId === server.id) state.selectedAwgServerId = null;
         await refresh();
       } catch (err) {
         showError(err.message);

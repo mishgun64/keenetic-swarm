@@ -1133,32 +1133,34 @@ function renderAmneziaClients() {
   if (!list) return;
   list.innerHTML = '';
   $('#amnezia-no-routers').classList.toggle('hidden', state.routers.length > 0);
-  const picker = $('#amnezia-router-picker');
-  const routerSelect = $('#amnezia-router-select');
+  const picker = $('#amnezia-router-list');
   if (state.routers.length === 0) {
-    if (picker) picker.classList.add('hidden');
-    if (routerSelect) routerSelect.innerHTML = '';
+    if (picker) {
+      picker.classList.add('hidden');
+      picker.innerHTML = '';
+    }
     return;
   }
 
   if (!state.selectedAmneziaRouter || !state.routers.some((r) => r.id === state.selectedAmneziaRouter)) {
     state.selectedAmneziaRouter = state.routers[0].id;
   }
-  if (picker) picker.classList.remove('hidden');
-  if (routerSelect) {
-    routerSelect.innerHTML = '';
+  if (picker) {
+    picker.classList.remove('hidden');
+    picker.innerHTML = '';
     for (const router of state.routers) {
-      const opt = document.createElement('option');
-      opt.value = router.id;
-      opt.textContent = `${router.name} — ${router.ip}`;
-      opt.selected = router.id === state.selectedAmneziaRouter;
-      routerSelect.appendChild(opt);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `router-chip${router.id === state.selectedAmneziaRouter ? ' active' : ''}`;
+      btn.innerHTML = `<strong>${escapeHtml(router.name)}</strong><span>${escapeHtml(router.ip)}</span>`;
+      btn.addEventListener('click', () => {
+        if (state.selectedAmneziaRouter !== router.id) {
+          state.selectedAmneziaRouter = router.id;
+          renderAmneziaClients();
+        }
+      });
+      picker.appendChild(btn);
     }
-    routerSelect.value = state.selectedAmneziaRouter;
-    routerSelect.onchange = () => {
-      state.selectedAmneziaRouter = routerSelect.value;
-      renderAmneziaClients();
-    };
   }
 
   for (const router of state.routers) {

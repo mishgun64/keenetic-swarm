@@ -3775,6 +3775,18 @@ def apply_wg_server_to_router(router, server):
 
 #------------------------------------Применение AmneziaWG 3.1------------------------------------
 
+def strip_dns_from_amnezia_conf(text):
+    """Удаляет строки DNS из [Interface] клиентского конфига AmneziaWG."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.splitlines(keepends=True)
+    cleaned = [
+        line
+        for line in lines
+        if not re.match(r"^\s*DNS\s*=", line, re.IGNORECASE)
+    ]
+    return "".join(cleaned)
+
+
 def apply_amnezia_to_router(
     router,
     server,
@@ -3790,11 +3802,22 @@ def apply_amnezia_to_router(
     conn_name = connection_name or server["name"]
     if not conf_path.is_file():
         raise RciError("Для этого роутера не загружен файл конфигурации AmneziaWG")
-    conf_text = conf_path.read_text(encoding="utf-8", errors="replace")
-    peer_keys = extract_peer_public_keys(conf_text)
+    raw_conf_text = conf_path.read_text(encoding="utf-8", errors="replace")
+    peer_keys = extract_peer_public_keys(raw_conf_text)
+    conf_text = strip_dns_from_amnezia_conf(raw_conf_text)
+    dns_removed = conf_text != raw_conf_text
+    if dns_removed:
+        try:
+            atomic_write_text(conf_path, conf_text, mode=0o600)
+        except OSError as exc:
+            log.warning(
+                "Не удалось сохранить конфиг без DNS %s: %s", conf_path, exc
+            )
 
     client = RciClient(router)
     output = []
+    if dns_removed:
+        output.append("Параметр DNS удалён из конфига перед применением на роутер")
     interfaces = rci_get_interfaces(client)
     matching = set()
     stored_iface = assignment.get("interface_id", "")
@@ -3810,7 +3833,8 @@ def apply_amnezia_to_router(
             matching.add(interface_id)
 
     same_config = (
-        bool(stored_iface)
+        not dns_removed
+        and bool(stored_iface)
         and stored_iface in matching
         and bool(assignment.get("uploaded_at"))
         and assignment.get("applied_config_uploaded_at") == assignment.get("uploaded_at")

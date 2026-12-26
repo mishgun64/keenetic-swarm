@@ -88,8 +88,9 @@ pip-зависимостей (только stdlib), упакованный в Do
     handshake, сроки действия;
   - управление через `/root/awg/manage_amneziawg.sh`: добавление и удаление
     клиентов (срок, индивидуальные AllowedIPs, PSK), regen, переименование,
-    изменение срока и параметров, перезапуск сервиса, смена порта,
-    `exit-ip`, `block-ru`, резервное копирование, скачивание `.conf` и QR;
+    изменение срока и параметров (включая удаление `DNS` из клиентского
+    `.conf`), перезапуск сервиса, смена порта, `exit-ip`, `block-ru`,
+    резервное копирование, скачивание `.conf` и QR;
   - дополнительно: редактирование `AllowedIPs` пиров напрямую в
     `/etc/amnezia/amneziawg/awg0.conf` с валидацией CIDR и применением к
     работающему интерфейсу через `awg syncconf` (с откатом файла при ошибке).
@@ -221,7 +222,8 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | POST | `/api/awg-servers/<id>/clients/<name>/regen` | перегенерировать файлы/QR клиента |
 | POST | `/api/awg-servers/<id>/clients/<name>/expiry` | срок клиента `{action: show|set|extend|clear, duration?}` |
 | POST | `/api/awg-servers/<id>/clients/<name>/rename` | переименовать клиента `{new_name}` |
-| POST | `/api/awg-servers/<id>/clients/<name>/modify` | изменить параметр `{param, value}` |
+| POST | `/api/awg-servers/<id>/clients/<name>/modify` | изменить параметр `{param, value}` (пустой `value` для `DNS` удаляет параметр) |
+| POST | `/api/awg-servers/<id>/clients/<name>/dns-remove` | удалить параметр `DNS` из конфига клиента |
 | GET | `/api/awg-servers/<id>/clients/<name>/config` | скачать `.conf` клиента |
 | GET | `/api/awg-servers/<id>/clients/<name>/vpnuri` | скачать `vpn://` URI клиента |
 | POST | `/api/awg-servers/<id>/peers/allowed-ips` | изменить `AllowedIPs` пира в `awg0.conf` `{peer_name?, peer_public_key?, allowed_ips}` |

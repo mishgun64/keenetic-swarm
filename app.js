@@ -2096,6 +2096,22 @@ function renderAwgServerStatusPanel(server, statusData) {
       actionsTd.appendChild(renameBtn);
       actionsTd.appendChild(document.createTextNode(' '));
 
+      const dnsRemoveBtn = document.createElement('button');
+      dnsRemoveBtn.type = 'button';
+      dnsRemoveBtn.className = 'secondary small';
+      dnsRemoveBtn.textContent = 'Удалить DNS';
+      dnsRemoveBtn.addEventListener('click', async () => {
+        if (!confirm(`Удалить параметр DNS из конфига клиента «${client.name}»?`)) return;
+        await runAwgServerAction(
+          server,
+          `clients/${encodeURIComponent(client.name)}/dns-remove`,
+          {},
+          `Удаление DNS клиента ${client.name}`,
+        );
+      });
+      actionsTd.appendChild(dnsRemoveBtn);
+      actionsTd.appendChild(document.createTextNode(' '));
+
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'danger small';

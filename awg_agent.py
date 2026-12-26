@@ -24,7 +24,7 @@ import tempfile
 import time
 from pathlib import Path
 
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "1.1.0"
 DEFAULT_AWG_DIR = Path("/root/awg")
 SERVER_CONF = Path("/etc/amnezia/amneziawg/awg0.conf")
 MANAGE_NAME = "manage_amneziawg.sh"
@@ -384,6 +384,26 @@ def atomic_write_server_conf(text):
             os.unlink(tmp_path)
 
 
+def atomic_write_text(path, text):
+    original_stat = path.stat()
+    mode = original_stat.st_mode & 0o777
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.replace(tmp_path, path)
+        try:
+            os.chmod(path, mode or 0o600)
+        except OSError:
+            pass
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
 def apply_live_config():
     """Применяет awg0.conf к работающему интерфейсу без разрыва других пиров."""
     strip = subprocess.run(
@@ -684,6 +704,49 @@ def client_config(name, kind="conf"):
     return content
 
 
+def remove_client_dns(name):
+    name = validate_client_name(name)
+    conf_path = find_client_conf_path(name)
+    if conf_path is None:
+        raise AgentError(f"Файл клиента {name}.conf не найден")
+    lock_path = awg_dir() / ".awg_config.lock"
+    with FileLock(lock_path, timeout=20):
+        try:
+            original = conf_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise AgentError(f"Не удалось прочитать {conf_path}: {exc}")
+        dns_re = re.compile(r"^\s*DNS\s*=", re.I)
+        lines = original.splitlines(keepends=True)
+        kept = []
+        removed = 0
+        for line in lines:
+            if dns_re.match(line):
+                removed += 1
+                continue
+            kept.append(line)
+        if not removed:
+            raise AgentError(f"Параметр DNS не найден в {conf_path}")
+        atomic_write_text(conf_path, "".join(kept))
+        removed_files = []
+        for suffix in (".png", ".vpnuri", ".vpnuri.png"):
+            candidate = conf_path.parent / f"{name}{suffix}"
+            try:
+                if candidate.exists() or candidate.is_symlink():
+                    candidate.unlink()
+                    removed_files.append(candidate.name)
+            except OSError:
+                pass
+    return {
+        "ok": True,
+        "result": {
+            "message": f"Параметр DNS удалён из конфига клиента {name}",
+            "removed_lines": removed,
+            "removed_files": removed_files,
+        },
+        "stderr": "",
+    }
+
+
 def handle_client_add(req):
     name = validate_client_name(req.get("name"))
     args = ["add"]
@@ -758,6 +821,8 @@ def handle_client_modify(req):
         )
     value = str(req.get("value") or "").strip()
     if not value:
+        if param == "DNS":
+            return remove_client_dns(name)
         raise AgentError("Значение параметра не может быть пустым")
     if len(value) > 1024 or any(ch in value for ch in "\r\n"):
         raise AgentError("Некорректное значение параметра")
@@ -845,6 +910,8 @@ def dispatch(req):
         return handle_client_expiry(req)
     if command == "client_modify":
         return handle_client_modify(req)
+    if command == "client_dns_remove":
+        return remove_client_dns(req.get("name"))
     if command == "restart":
         return handle_restart()
     if command == "port":

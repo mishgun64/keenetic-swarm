@@ -4781,6 +4781,9 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "modify" and method == "POST":
                     self._awg_remote_client_modify(server_id, client_name)
                     return
+                if action == "dns-remove" and method == "POST":
+                    self._awg_remote_client_dns_remove(server_id, client_name)
+                    return
                 if action == "config" and method == "GET":
                     self._awg_remote_client_file(server_id, client_name, "conf")
                     return
@@ -6559,6 +6562,37 @@ class Handler(BaseHTTPRequestHandler):
         }
         result = self._awg_remote_call(server_id, payload, timeout=120)
         self._json(200, {"ok": True, "result": result})
+
+    def _awg_remote_client_dns_remove(self, server_id, client_name):
+        payload = {"command": "client_dns_remove", "name": client_name}
+        try:
+            result = self._awg_remote_call(server_id, payload, timeout=120)
+        except ApiError as exc:
+            if "Неизвестная команда" not in str(exc):
+                raise
+            server = self._require_awg_remote_server(server_id)
+            try:
+                probe = install_awg_agent(server)
+            except RemoteError as install_exc:
+                raise ApiError(502, str(install_exc))
+            with STATE_LOCK:
+                store = load_awg_remote_servers()
+                target = find_awg_remote_server(store, server_id)
+                if target is not None:
+                    target["backend_version"] = (
+                        probe.get("agent_version") or target.get("backend_version") or ""
+                    )
+                    target["updated"] = now_iso()
+                    save_awg_remote_servers(store)
+            result = self._awg_remote_call(server_id, payload, timeout=120)
+        self._json(
+            200,
+            {
+                "ok": True,
+                "result": result,
+                "message": f"DNS удалён из конфига клиента {client_name}",
+            },
+        )
 
     def _awg_remote_client_file(self, server_id, client_name, kind):
         payload = {"command": "client_config", "name": client_name, "kind": kind}

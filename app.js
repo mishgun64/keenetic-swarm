@@ -610,7 +610,6 @@ function resetWgGenerator(server) {
   $('#wg-gen-address').value = server?.address || nextWgDefaultAddress(servers);
   $('#wg-gen-port').value = server?.listen_port || port;
   $('#wg-gen-endpoint').value = server?.endpoint || '';
-  $('#wg-gen-dns').value = server?.dns || '';
   $('#wg-gen-allowed').value = server?.allowed_ips || '0.0.0.0/0';
 }
 
@@ -664,7 +663,6 @@ function startWgPeerEdit(peer) {
 function resetWgImportForm() {
   $('#wg-import-display-name').value = '';
   $('#wg-import-endpoint').value = '';
-  $('#wg-import-dns').value = '';
   $('#wg-import-allowed').value = '0.0.0.0/0';
   $('#wg-import-text').value = '';
   $('#wg-import-file').value = '';
@@ -822,7 +820,6 @@ function renderWgTab() {
   $('#wg-edit-address').value = server.address;
   $('#wg-edit-port').value = server.listen_port;
   $('#wg-edit-endpoint').value = server.endpoint;
-  $('#wg-edit-dns').value = server.dns || '';
   $('#wg-edit-allowed').value = server.allowed_ips;
 
   renderWgPeers(server);
@@ -2685,7 +2682,6 @@ function bindForms() {
       address: $('#wg-gen-address').value.trim(),
       listen_port: $('#wg-gen-port').value.trim(),
       endpoint: $('#wg-gen-endpoint').value.trim(),
-      dns: $('#wg-gen-dns').value.trim(),
       allowed_ips: $('#wg-gen-allowed').value.trim(),
     };
     try {
@@ -2816,7 +2812,6 @@ function bindForms() {
     const payload = {
       display_name: $('#wg-import-display-name').value.trim(),
       endpoint: $('#wg-import-endpoint').value.trim(),
-      dns: $('#wg-import-dns').value.trim(),
       allowed_ips: $('#wg-import-allowed').value.trim(),
       content,
       filename,
@@ -2855,7 +2850,6 @@ function bindForms() {
       address: $('#wg-edit-address').value.trim(),
       listen_port: $('#wg-edit-port').value.trim(),
       endpoint: $('#wg-edit-endpoint').value.trim(),
-      dns: $('#wg-edit-dns').value.trim(),
       allowed_ips: $('#wg-edit-allowed').value.trim(),
     };
     try {

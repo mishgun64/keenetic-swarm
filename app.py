@@ -688,6 +688,11 @@ def split_csv(value, label, max_items=16):
     return items
 
 
+def wg_server_dns_address(address):
+    """DNS клиентов WireGuard — это IP-адрес самого WireGuard-сервера."""
+    return str(ipaddress.ip_interface(address).ip)
+
+
 def normalize_wg_address(value):
     items = split_csv(value, "Address")
     if not items:
@@ -698,17 +703,6 @@ def normalize_wg_address(value):
             result.append(str(ipaddress.ip_interface(item)))
         except ValueError:
             raise ApiError(400, f"Некорректный Address: {item}")
-    return ", ".join(result)
-
-
-def normalize_wg_dns(value):
-    items = split_csv(value, "DNS", max_items=8)
-    result = []
-    for item in items:
-        try:
-            result.append(str(ipaddress.ip_address(item)))
-        except ValueError:
-            raise ApiError(400, f"Некорректный DNS-адрес: {item}")
     return ", ".join(result)
 
 
@@ -808,6 +802,10 @@ def normalize_loaded_wg_server(router_id, item):
         server["display_name"] = server.get("name") or "WireGuard"
     if not str(server.get("name") or "").strip():
         server["name"] = "Wireguard0"
+    try:
+        server["dns"] = wg_server_dns_address(server["address"])
+    except (KeyError, TypeError, ValueError):
+        pass
     return server
 
 
@@ -931,8 +929,12 @@ def build_peer_client_conf(server, peer):
         f"PrivateKey = {peer['private_key']}",
         f"Address = {peer['allowed_ip']}",
     ]
-    if server.get("dns"):
-        lines.append(f"DNS = {server['dns']}")
+    try:
+        dns = wg_server_dns_address(server["address"])
+    except (KeyError, TypeError, ValueError):
+        dns = server.get("dns")
+    if dns:
+        lines.append(f"DNS = {dns}")
     lines += ["", "[Peer]", f"PublicKey = {server['public_key']}"]
     if peer.get("preshared_key"):
         lines.append(f"PresharedKey = {peer['preshared_key']}")
@@ -1003,7 +1005,7 @@ def build_wg_server(router_id, data, existing=None):
     address = normalize_server_address(data.get("address"))
     listen_port = normalize_listen_port(data.get("listen_port"))
     endpoint = normalize_endpoint(data.get("endpoint"))
-    dns = normalize_wg_dns(data.get("dns"))
+    dns = wg_server_dns_address(address)
     allowed_ips = normalize_wg_allowed_ips(data.get("allowed_ips"))
 
     if existing is not None:
@@ -1185,7 +1187,7 @@ def build_wg_server_from_config(router_id, data):
         raw_display = stem or "WireGuard"
     display_name = normalize_label(raw_display, "название сервера", max_len=80)
     endpoint = normalize_endpoint(data.get("endpoint"))
-    dns = normalize_wg_dns(data.get("dns"))
+    dns = wg_server_dns_address(address)
     allowed_ips = normalize_wg_allowed_ips(data.get("allowed_ips"))
 
     timestamp = now_iso()

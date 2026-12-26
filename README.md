@@ -17,7 +17,9 @@ pip-зависимостей (только stdlib), упакованный в Do
     техническое имя интерфейса); техническое имя интерфейса на роутере
     подбирается автоматически и в веб-интерфейсе не показывается;
   - генератор нового сервера (название, Address, ListenPort, Endpoint,
-    DNS, AllowedIPs) с генерацией ключей Curve25519/X25519 локально на control_node;
+    AllowedIPs) с генерацией ключей Curve25519/X25519 локально на control_node;
+    DNS в клиентских конфигах пиров всегда равен IP-адресу WireGuard-сервера
+    (из его Address);
   - создание сервера из готовой конфигурации `.conf` (файлом или вставкой
     текста): разбираются `[Interface]` (PrivateKey, Address, ListenPort) и
     секции `[Peer]` (PublicKey, PresharedKey, AllowedIPs, комментарий как имя
@@ -187,8 +189,8 @@ HTTP Basic Auth обязателен: `KEENETIC_UI_USER` / `KEENETIC_UI_PASSWORD
 | DELETE | `/api/routers/<id>` | удалить роутер и связанные локальные данные |
 | POST | `/api/routers/<id>/firmware` | запросить у роутера версию прошивки (RCI `show version`), версия кешируется в роутере |
 | GET | `/api/routers/<id>/wg-servers` | список WireGuard-серверов роутера |
-| POST | `/api/routers/<id>/wg-servers/generate` | создать сервер генератором `{display_name, address, listen_port, endpoint, dns?, allowed_ips?}` |
-| POST | `/api/routers/<id>/wg-servers/import` | создать сервер из конфигурации `.conf` `{content, display_name?, filename?, endpoint, dns?, allowed_ips?}` |
+| POST | `/api/routers/<id>/wg-servers/generate` | создать сервер генератором `{display_name, address, listen_port, endpoint, allowed_ips?}` (DNS клиентов = адрес сервера) |
+| POST | `/api/routers/<id>/wg-servers/import` | создать сервер из конфигурации `.conf` `{content, display_name?, filename?, endpoint, allowed_ips?}` (DNS клиентов = адрес сервера) |
 | GET | `/api/routers/<id>/wg-servers/<sid>` | получить сервер |
 | POST | `/api/routers/<id>/wg-servers/<sid>/settings` | сохранить настройки сервера локально, включая `display_name` |
 | DELETE | `/api/routers/<id>/wg-servers/<sid>` | удалить сервер и его интерфейс на роутере |
